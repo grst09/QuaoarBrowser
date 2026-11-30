@@ -5,27 +5,64 @@ Quaoar is a sidebar-first desktop browser written in Rust on top of Chromium (vi
 [`cef`](https://crates.io/crates/cef) crate). Inspired by Arc's workflow: vertical tabs,
 spaces, pinned folders, auto-archiving and a command bar — with its own look.
 
+![Quaoar with two tabs in split view](docs/images/split-view.png)
+
 ## Status
 
 | Part | State |
 |------|-------|
-| `crates/core` (`quaoar-core`) — browser model (spaces, tabs, folders, favorites, archive, split view, command bar, session save/load) | Done, 21 unit tests |
-| `crates/shell` — CEF window, sidebar UI, web views | Not started — see [`docs/PLAN.md`](docs/PLAN.md) |
+| `crates/core` (`quaoar-core`) — browser model (spaces, tabs, folders, favorites, archive, split view, command bar, session save/load) | Done, unit tested |
+| `crates/shell` (`quaoar`) — the app: Chromium window, sidebar, command bar, split view, spaces, session restore | Working on Linux; macOS code ported from `cef-rs`'s example but not yet built on a Mac; Windows untested |
+
+What works today:
+
+- Sidebar with pinned tabs and folders, unpinned "today" tabs, favorites and a space switcher
+- Command bar (`Ctrl/Cmd+T` or `Ctrl/Cmd+L`): fuzzy search over tabs, spaces, archived tabs and
+  actions; otherwise opens the URL or searches the web
+- Spaces with their own colour, `Ctrl/Cmd+1…9` to switch
+- Split view of two tabs
+- Links that open new windows become tabs
+- Unpinned tabs idle for 12 h are archived; closing a tab archives it; closing a pinned tab unloads it
+- Session saved continuously and restored on launch
+
+### Keyboard shortcuts
+
+`Ctrl` on Linux/Windows, `Cmd` on macOS.
+
+| Keys | Action |
+|------|--------|
+| `Ctrl+T` / `Ctrl+L` | Command bar |
+| `Ctrl+W` | Close tab (unload if pinned) |
+| `Ctrl+D` | Pin / unpin tab |
+| `Ctrl+S` | Show / hide sidebar |
+| `Ctrl+R` | Reload |
+| `Ctrl+[` / `Ctrl+]`, `Alt+←` / `Alt+→` | Back / forward |
+| `Ctrl+1…9` | Switch space |
+| `F12`, `Ctrl+Shift+I` | Developer tools |
 
 ## Layout
 
 ```
-crates/core/   UI-agnostic model; no Chromium dependency, fast to build and test
-crates/shell/  (planned) the app: CEF browser views + sidebar/command bar UI
-docs/PLAN.md   Feature list, architecture and milestones
+crates/core/           UI-agnostic model; no Chromium dependency, fast to build and test
+crates/shell/          The app: CEF process setup, window, tab views, keyboard shortcuts
+crates/shell/src/ui/   The sidebar and command bar (HTML/CSS/JS, embedded in the binary)
+docs/PLAN.md           Feature list, architecture and milestones
+scripts/run.sh         Build and run on Linux
 ```
 
-## Build
+## Build and run
 
 Requires Rust 1.85+ (edition 2024).
 
 ```bash
-cargo test
+cargo test          # core only; no Chromium download
+scripts/run.sh      # Linux: builds the app and launches it
 ```
 
-The shell, once added, will download CEF binaries (~300 MB) on first build.
+The first build of the app downloads Chromium (CEF) binaries, about 2 GB unpacked, into
+`$CEF_PATH` (default `~/.local/share/cef`). Pass browser flags after the script, e.g.
+`scripts/run.sh --url=https://example.com`. Data is stored in `~/.local/share/quaoar`
+(`~/Library/Application Support/Quaoar` on macOS).
+
+On macOS the app must be run from an `.app` bundle with its helper processes; use
+`cef`'s `bundle-cef-app` tool (see `docs/PLAN.md`, milestone 8).

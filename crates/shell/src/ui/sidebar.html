@@ -1,0 +1,235 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Quaoar sidebar</title>
+<style>
+  :root {
+    --space: #6e56cf;
+    --fg: #f4f2fb;
+    --fg-dim: rgba(244, 242, 251, 0.62);
+    --hover: rgba(255, 255, 255, 0.09);
+    --active: rgba(255, 255, 255, 0.18);
+    --line: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif;
+    color: var(--fg);
+    background: linear-gradient(170deg, color-mix(in srgb, var(--space) 78%, #0b0a12), color-mix(in srgb, var(--space) 30%, #0b0a12));
+    display: flex; flex-direction: column;
+    user-select: none; overflow: hidden;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; border-radius: 6px; }
+  button:hover { background: var(--hover); }
+  .nav { display: flex; gap: 2px; padding: 10px 10px 6px; }
+  .nav button { width: 28px; height: 26px; font-size: 15px; color: var(--fg-dim); }
+  .nav .grow { flex: 1; }
+  .command { position: relative; padding: 0 10px 8px; }
+  #q {
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.22); color: var(--fg); font: inherit; outline: none;
+  }
+  #q:focus { border-color: rgba(255, 255, 255, 0.45); background: rgba(0, 0, 0, 0.35); }
+  #results {
+    position: absolute; left: 10px; right: 10px; top: 40px; z-index: 5;
+    background: #17151f; border: 1px solid var(--line); border-radius: 8px; padding: 4px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); display: none;
+  }
+  #results.open { display: block; }
+  .result { padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .result .sub { color: var(--fg-dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result.sel, .result:hover { background: var(--active); }
+  .scroll { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .favorites { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 2px 2px 10px; }
+  .fav {
+    height: 42px; border-radius: 10px; background: rgba(255, 255, 255, 0.1);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .fav.active { background: rgba(255, 255, 255, 0.28); }
+  .label { color: var(--fg-dim); font-size: 11px; font-weight: 600; letter-spacing: .04em; margin: 10px 6px 4px; display: flex; }
+  .label span { flex: 1; }
+  .label button { font-size: 11px; padding: 0 4px; color: var(--fg-dim); }
+  .row {
+    display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 8px;
+    border-radius: 8px; cursor: default;
+  }
+  .row:hover { background: var(--hover); }
+  .row.active { background: var(--active); }
+  .row .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unloaded .title { color: var(--fg-dim); }
+  .row .acts { display: none; gap: 1px; }
+  .row:hover .acts { display: flex; }
+  .row .acts button { width: 22px; height: 22px; font-size: 12px; color: var(--fg-dim); }
+  .icon { width: 16px; height: 16px; flex: none; border-radius: 4px; background: rgba(255, 255, 255, 0.25); display: flex; align-items: center; justify-content: center; font-size: 10px; overflow: hidden; }
+  .icon img { width: 16px; height: 16px; }
+  .split-mark { font-size: 10px; color: var(--fg-dim); }
+  .folder > .row .title { font-weight: 500; }
+  .children { padding-left: 14px; }
+  .folder.collapsed > .children { display: none; }
+  .divider { height: 1px; background: var(--line); margin: 10px 6px; }
+  .newtab { color: var(--fg-dim); }
+  .footer { display: flex; align-items: center; gap: 4px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }
+  .footer .spaces { flex: 1; display: flex; gap: 4px; overflow-x: auto; }
+  .footer button { min-width: 28px; height: 28px; font-size: 14px; }
+  .footer .on { background: var(--active); }
+  .archived { font-size: 11px; color: var(--fg-dim); padding: 0 6px; }
+</style>
+</head>
+<body>
+  <div class="nav">
+    <button title="Back (Ctrl+[)" data-action="back">‹</button>
+    <button title="Forward (Ctrl+])" data-action="forward">›</button>
+    <button title="Reload (Ctrl+R)" data-action="reload">⟳</button>
+    <span class="grow"></span>
+    <button title="Split view" data-action="split-view">◫</button>
+    <button title="Hide sidebar (Ctrl+S)" data-action="toggle-sidebar">⇤</button>
+  </div>
+  <div class="command">
+    <input id="q" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
+    <div id="results"></div>
+  </div>
+  <div class="scroll">
+    <div class="favorites" id="favorites"></div>
+    <div class="label"><span>PINNED</span><button id="new-folder" title="New folder">+ Folder</button></div>
+    <div id="pinned"></div>
+    <div class="divider"></div>
+    <div class="row newtab" id="new-tab"><div class="icon">+</div><div class="title">New Tab</div></div>
+    <div id="today"></div>
+  </div>
+  <div class="footer">
+    <div class="spaces" id="spaces"></div>
+    <button title="New space" id="new-space">+</button>
+    <button class="archived" id="archived" title="Search archived tabs in the command bar"></button>
+  </div>
+<script>
+(() => {
+  const send = (msg) => console.log("quaoar:" + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+
+  function icon(tab) {
+    const i = el("div", "icon");
+    if (tab.favicon) {
+      const img = el("img");
+      img.src = tab.favicon;
+      img.onerror = () => { img.remove(); i.textContent = initial(tab); };
+      i.append(img);
+    } else {
+      i.textContent = initial(tab);
+    }
+    return i;
+  }
+  const initial = (tab) => (tab.title || tab.url || "?").replace(/^https?:\/\/(www\.)?/, "").charAt(0).toUpperCase();
+
+  function tabRow(tab, pinned) {
+    const row = el("div", "row" + (tab.active ? " active" : "") + (tab.loaded ? "" : " unloaded"));
+    row.title = tab.url;
+    row.append(icon(tab), el("div", "title", tab.title));
+    if (tab.split) row.append(el("span", "split-mark", "◫"));
+    const acts = el("div", "acts");
+    const act = (label, tip, msg) => {
+      const b = el("button", null, label);
+      b.title = tip;
+      b.onclick = (e) => { e.stopPropagation(); send(msg); };
+      acts.append(b);
+    };
+    if (!tab.active) act("◫", "Open in split view", { cmd: "split", id: tab.id });
+    if (pinned) act("↓", "Unpin", { cmd: "unpin", id: tab.id });
+    else {
+      act("★", "Add to favorites", { cmd: "favorite", id: tab.id });
+      act("↑", "Pin", { cmd: "pin", id: tab.id });
+    }
+    act("×", pinned ? "Unload" : "Close", { cmd: "close", id: tab.id });
+    row.append(acts);
+    row.onclick = () => send({ cmd: "activate", id: tab.id });
+    return row;
+  }
+
+  function nodeEl(node) {
+    if (node.type === "tab") return tabRow(node, true);
+    const wrap = el("div", "folder" + (node.collapsed ? " collapsed" : ""));
+    const head = el("div", "row");
+    head.append(el("div", "icon", node.collapsed ? "▸" : "▾"), el("div", "title", node.name));
+    head.onclick = () => send({ cmd: "toggle_folder", id: node.id });
+    const kids = el("div", "children");
+    node.children.forEach((c) => kids.append(nodeEl(c)));
+    wrap.append(head, kids);
+    return wrap;
+  }
+
+  // ---- command bar
+  const q = $("q"), results = $("results");
+  let items = [], sel = 0, timer = null;
+  function showResults() {
+    results.replaceChildren();
+    items.forEach((it, i) => {
+      const r = el("div", "result" + (i === sel ? " sel" : ""));
+      r.append(el("div", null, it.title), el("div", "sub", it.subtitle));
+      r.onmousedown = (e) => { e.preventDefault(); choose(i); };
+      results.append(r);
+    });
+    results.classList.toggle("open", items.length > 0 && document.activeElement === q);
+  }
+  function choose(i) {
+    if (!q.value.trim() && !items.length) return;
+    send({ cmd: "choose", q: q.value, index: i });
+    q.value = ""; items = []; showResults(); q.blur();
+  }
+  q.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => send({ cmd: "query", q: q.value }), 40);
+  });
+  q.addEventListener("focus", () => send({ cmd: "query", q: q.value }));
+  q.addEventListener("blur", () => results.classList.remove("open"));
+  q.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); showResults(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); showResults(); e.preventDefault(); }
+    else if (e.key === "Enter") { choose(sel); e.preventDefault(); }
+    else if (e.key === "Escape") { q.value = ""; q.blur(); }
+  });
+
+  // ---- static buttons
+  document.querySelectorAll("[data-action]").forEach((b) =>
+    b.addEventListener("click", () => send({ cmd: "action", name: b.dataset.action })));
+  $("new-tab").onclick = () => q.focus();
+  $("new-space").onclick = () => send({ cmd: "new_space" });
+  $("new-folder").onclick = () => send({ cmd: "new_folder" });
+  $("archived").onclick = () => q.focus();
+
+  window.quaoar = {
+    render(m) {
+      document.documentElement.style.setProperty("--space", m.space.color);
+      $("favorites").replaceChildren(...m.favorites.map((t) => {
+        const f = el("div", "fav" + (t.active ? " active" : ""));
+        f.title = t.title;
+        f.append(icon(t));
+        f.onclick = () => send({ cmd: "activate", id: t.id });
+        return f;
+      }));
+      $("favorites").style.display = m.favorites.length ? "" : "none";
+      $("pinned").replaceChildren(...m.pinned.map(nodeEl));
+      $("today").replaceChildren(...m.today.map((t) => tabRow(t, false)));
+      $("spaces").replaceChildren(...m.spaces.map((s) => {
+        const b = el("button", s.active ? "on" : "", s.icon);
+        b.title = s.name;
+        b.onclick = () => send({ cmd: "space", id: s.id });
+        return b;
+      }));
+      $("archived").textContent = m.archived ? `${m.archived} archived` : "";
+    },
+    results(list) { items = list; sel = 0; showResults(); },
+    focusCommand() { q.focus(); q.select(); },
+    copy(text) { navigator.clipboard.writeText(text).catch(() => {}); },
+  };
+  send({ cmd: "ready" });
+})();
+</script>
+</body>
+</html>

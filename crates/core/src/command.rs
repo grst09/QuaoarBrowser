@@ -82,6 +82,22 @@ fn looks_like_url(q: &str) -> bool {
             || (q.contains('.') && !q.starts_with('.') && !q.ends_with('.')))
 }
 
+/// Local development hosts usually don't speak TLS, so typed addresses for
+/// them get `http://` instead of `https://`.
+fn is_local_host(q: &str) -> bool {
+    let host = q.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
 impl Workspace {
     /// Ranked command-bar results for `query`, best first, at most `limit`.
     pub fn command_bar(&self, query: &str, limit: usize) -> Vec<CommandBarItem> {
@@ -146,6 +162,8 @@ impl Workspace {
             let fallback = if looks_like_url(q) {
                 let url = if q.contains("://") {
                     q.to_string()
+                } else if is_local_host(q) {
+                    format!("http://{q}")
                 } else {
                     format!("https://{q}")
                 };
@@ -218,7 +236,17 @@ mod tests {
         let r = ws.command_bar("localhost:3000", 5);
         assert_eq!(
             r[0].kind,
-            CommandKind::OpenUrl("https://localhost:3000".into())
+            CommandKind::OpenUrl("http://localhost:3000".into())
+        );
+        let r = ws.command_bar("127.0.0.1:8765/b.html", 5);
+        assert_eq!(
+            r[0].kind,
+            CommandKind::OpenUrl("http://127.0.0.1:8765/b.html".into())
+        );
+        let r = ws.command_bar("example.com:8443/x", 5);
+        assert_eq!(
+            r[0].kind,
+            CommandKind::OpenUrl("https://example.com:8443/x".into())
         );
         assert!(
             ws.command_bar("", 50)

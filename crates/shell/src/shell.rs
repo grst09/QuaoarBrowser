@@ -1,0 +1,718 @@
+//! Browser-process state: the [`Workspace`] plus the CEF views that show it.
+//!
+//! Everything here runs on CEF's UI thread, so the state lives in a
+//! thread-local. CEF calls that can synchronously re-enter our handlers
+//! (closing a browser) are queued and run after the state borrow is released.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use cef::*;
+use quaoar_core::{CommandKind, Node, SplitOrientation, Tab, TabId, TabSection, Workspace};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::handlers::{self, ArchiveTick};
+
+const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
+const SIDEBAR_WIDTH: i32 = 260;
+const ARCHIVE_TICK_MS: i64 = 60_000;
+const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
+
+struct Shell {
+    ws: Workspace,
+    session_path: PathBuf,
+    window: Option<Window>,
+    content: Option<Panel>,
+    sidebar: Option<BrowserView>,
+    sidebar_visible: bool,
+    /// Live web views; unloaded pinned tabs and favorites have none.
+    views: HashMap<TabId, BrowserView>,
+    /// Tabs currently placed in the content panel.
+    shown: Vec<TabId>,
+    live_browsers: usize,
+    closing: bool,
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+    static PENDING_CLOSE: RefCell<Vec<BrowserView>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` against the shell state, then performs any queued browser closes.
+fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    let out = SHELL.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    });
+    let pending: Vec<_> = PENDING_CLOSE.with(|p| p.borrow_mut().drain(..).collect());
+    for view in pending {
+        if let Some(host) = view.browser().and_then(|b| b.host()) {
+            host.close_browser(1);
+        }
+    }
+    out
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn data_dir() -> PathBuf {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/Quaoar")
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(home)
+            .join("Quaoar")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local/share"))
+            .join("quaoar")
+    }
+}
+
+pub fn save_session() {
+    with(|s| s.save());
+}
+
+/// Creates the main window. Called once CEF's context is ready.
+pub fn start(url: Option<String>) {
+    let session_path = data_dir().join("session.json");
+    let ws = quaoar_core::load(&session_path).unwrap_or_else(|e| {
+        eprintln!(
+            "quaoar: could not read {}: {e}; starting fresh",
+            session_path.display()
+        );
+        Workspace::new()
+    });
+    SHELL.with(|cell| {
+        *cell.borrow_mut() = Some(Shell {
+            ws,
+            session_path,
+            window: None,
+            content: None,
+            sidebar: None,
+            sidebar_visible: true,
+            views: HashMap::new(),
+            shown: Vec::new(),
+            live_browsers: 0,
+            closing: false,
+        })
+    });
+
+    let sidebar = browser_view_create(
+        Some(&mut handlers::SidebarClient::new()),
+        Some(&CefString::from(
+            data_uri(SIDEBAR_HTML, "text/html").as_str(),
+        )),
+        Some(&BrowserSettings::default()),
+        None,
+        None,
+        Some(&mut handlers::FixedWidthViewDelegate::new(SIDEBAR_WIDTH)),
+    );
+    let content = panel_create(None);
+    with(|s| {
+        s.sidebar = sidebar;
+        s.content = content;
+    });
+    window_create_top_level(Some(&mut handlers::MainWindowDelegate::new()));
+
+    with(|s| match url {
+        Some(url) => s.open_url(&url),
+        None => s.show_fallback(),
+    });
+
+    let mut tick = ArchiveTick::new();
+    post_delayed_task(ThreadId::UI, Some(&mut tick), ARCHIVE_TICK_MS);
+}
+
+/// Lays out the window once it exists: sidebar on the left, content on the right.
+pub fn on_window_created(window: &mut Window) {
+    with(|s| {
+        let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+            horizontal: 1,
+            cross_axis_alignment: AxisAlignment::STRETCH,
+            ..Default::default()
+        }));
+        if let Some(sidebar) = &s.sidebar {
+            window.add_child_view(Some(&mut View::from(sidebar)));
+        }
+        if let Some(content) = &s.content {
+            let mut view = View::from(content);
+            window.add_child_view(Some(&mut view));
+            if let Some(layout) = layout {
+                layout.set_flex_for_view(Some(&mut view), 1);
+            }
+        }
+        window.set_title(Some(&CefString::from("Quaoar")));
+        s.window = Some(window.clone());
+        window.show();
+        s.place_views();
+    });
+}
+
+/// Called when the user tries to close the window. Saves and closes every
+/// browser; the message loop quits once the last one is gone.
+pub fn on_window_close_requested() -> bool {
+    with(|s| {
+        if !s.closing {
+            s.closing = true;
+            s.save();
+            let views: Vec<_> = s
+                .views
+                .drain()
+                .map(|(_, v)| v)
+                .chain(s.sidebar.clone())
+                .collect();
+            PENDING_CLOSE.with(|p| p.borrow_mut().extend(views));
+        }
+        s.live_browsers == 0
+    })
+    .unwrap_or(true)
+}
+
+pub fn on_browser_created() {
+    with(|s| s.live_browsers += 1);
+}
+
+pub fn on_browser_closed(tab: Option<TabId>) {
+    let quit = with(|s| {
+        s.live_browsers = s.live_browsers.saturating_sub(1);
+        if let Some(tab) = tab {
+            s.views.remove(&tab);
+        }
+        s.closing && s.live_browsers == 0
+    });
+    if quit.unwrap_or(false) {
+        quit_message_loop();
+    }
+}
+
+pub fn on_address_change(tab: TabId, url: &str) {
+    with(|s| {
+        let title = s.ws.tab(tab).map(|t| t.title.clone()).unwrap_or_default();
+        if s.ws.update_tab(tab, url, &title).is_ok() {
+            s.render();
+        }
+    });
+}
+
+pub fn on_title_change(tab: TabId, title: &str) {
+    with(|s| {
+        let url = s.ws.tab(tab).map(|t| t.url.clone()).unwrap_or_default();
+        if s.ws.update_tab(tab, &url, title).is_ok() {
+            if s.ws.active_tab == Some(tab) {
+                s.set_window_title(title);
+            }
+            s.render();
+        }
+    });
+}
+
+pub fn on_favicon(tab: TabId, url: Option<String>) {
+    with(|s| {
+        if s.ws.set_favicon(tab, url).is_ok() {
+            s.render();
+        }
+    });
+}
+
+/// A page asked for a popup or new window: open it as a tab instead.
+pub fn open_popup(url: &str) {
+    with(|s| s.open_url(url));
+}
+
+pub fn archive_tick() {
+    with(|s| {
+        let archived = s.ws.archive_idle(now());
+        if !archived.is_empty() {
+            for id in archived {
+                s.unload(id);
+            }
+            s.render();
+        }
+    });
+    let mut tick = ArchiveTick::new();
+    post_delayed_task(ThreadId::UI, Some(&mut tick), ARCHIVE_TICK_MS);
+}
+
+/// Keyboard shortcuts shared by the sidebar and web content. Returns true if
+/// the key was handled.
+pub fn shortcut(key_code: i32, primary: bool, shift: bool, alt: bool) -> bool {
+    const VK_LEFT: i32 = 0x25;
+    const VK_RIGHT: i32 = 0x27;
+    const VK_F12: i32 = 0x7B;
+    const VK_OEM_4: i32 = 0xDB; // [
+    const VK_OEM_6: i32 = 0xDD; // ]
+
+    let action = match (primary, shift, alt, key_code) {
+        (true, false, false, k) if k == 'T' as i32 || k == 'L' as i32 => "focus-command",
+        (true, false, false, k) if k == 'W' as i32 => "close-tab",
+        (true, false, false, k) if k == 'D' as i32 => "toggle-pin",
+        (true, false, false, k) if k == 'S' as i32 => "toggle-sidebar",
+        (true, false, false, k) if k == 'R' as i32 => "reload",
+        (true, false, false, VK_OEM_4) | (false, false, true, VK_LEFT) => "back",
+        (true, false, false, VK_OEM_6) | (false, false, true, VK_RIGHT) => "forward",
+        (true, true, false, k) if k == 'I' as i32 => "devtools",
+        (_, _, _, VK_F12) => "devtools",
+        (true, false, false, k) if ('1' as i32..='9' as i32).contains(&k) => {
+            let index = (k - '1' as i32) as usize;
+            return with(|s| {
+                let id = s.ws.spaces.get(index).map(|sp| sp.id)?;
+                s.switch_space(id);
+                Some(())
+            })
+            .flatten()
+            .is_some();
+        }
+        _ => return false,
+    };
+    with(|s| s.action(action));
+    true
+}
+
+/// Handles a message posted by the sidebar UI (see `ui/sidebar.html`).
+pub fn sidebar_message(raw: &str) {
+    let msg: SidebarMsg = match serde_json::from_str(raw) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("quaoar: bad sidebar message {raw:?}: {e}");
+            return;
+        }
+    };
+    with(|s| s.handle(msg));
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum SidebarMsg {
+    Ready,
+    Activate { id: u64 },
+    Close { id: u64 },
+    Pin { id: u64 },
+    Unpin { id: u64 },
+    Favorite { id: u64 },
+    Split { id: u64 },
+    Space { id: u64 },
+    NewSpace,
+    ToggleFolder { id: u64 },
+    NewFolder,
+    Query { q: String },
+    Choose { q: String, index: usize },
+    Action { name: String },
+}
+
+impl Shell {
+    fn handle(&mut self, msg: SidebarMsg) {
+        let t = now();
+        match msg {
+            SidebarMsg::Ready => {}
+            SidebarMsg::Activate { id } => self.show(TabId(id)),
+            SidebarMsg::Close { id } => self.close(TabId(id)),
+            SidebarMsg::Pin { id } => drop(self.ws.pin_tab(TabId(id))),
+            SidebarMsg::Unpin { id } => drop(self.ws.unpin_tab(TabId(id))),
+            SidebarMsg::Favorite { id } => drop(self.ws.add_favorite(TabId(id))),
+            SidebarMsg::Split { id } => self.split_with(TabId(id)),
+            SidebarMsg::Space { id } => self.switch_space(quaoar_core::SpaceId(id)),
+            SidebarMsg::NewSpace => {
+                let n = self.ws.spaces.len() + 1;
+                let colors = [
+                    "#6e56cf", "#0090ff", "#30a46c", "#e5484d", "#f76b15", "#d6409f",
+                ];
+                let icons = ["🪐", "🌙", "☄️", "🌿", "🔥", "💫"];
+                let id = self.ws.add_space(
+                    &format!("Space {n}"),
+                    icons[n % icons.len()],
+                    colors[n % colors.len()],
+                );
+                self.switch_space(id);
+            }
+            SidebarMsg::ToggleFolder { id } => {
+                drop(self.ws.toggle_folder(quaoar_core::FolderId(id)))
+            }
+            SidebarMsg::NewFolder => {
+                let space = self.ws.active_space;
+                drop(self.ws.create_folder(space, "New Folder", None));
+            }
+            SidebarMsg::Query { q } => {
+                let results: Vec<Value> = self
+                    .ws
+                    .command_bar(&q, 8)
+                    .into_iter()
+                    .map(|i| json!({ "title": i.title, "subtitle": i.subtitle }))
+                    .collect();
+                self.sidebar_js(&format!("quaoar.results({})", json!(results)));
+                return;
+            }
+            SidebarMsg::Choose { q, index } => {
+                let items = self.ws.command_bar(&q, 8);
+                let Some(item) = items.into_iter().nth(index) else {
+                    return;
+                };
+                match item.kind {
+                    CommandKind::SwitchToTab(id) => self.show(id),
+                    CommandKind::RestoreArchived(i) => {
+                        if let Ok(id) = self.ws.restore_archived(i, t) {
+                            self.show(id);
+                        }
+                    }
+                    CommandKind::SwitchToSpace(id) => self.switch_space(id),
+                    CommandKind::Action(a) => self.action(a),
+                    CommandKind::OpenUrl(url) => self.open_url(&url),
+                    CommandKind::Search(q) => {
+                        self.open_url(&format!("{SEARCH_URL}{}", percent_encode(&q)))
+                    }
+                }
+            }
+            SidebarMsg::Action { name } => self.action(&name),
+        }
+        self.render();
+    }
+
+    fn action(&mut self, name: &str) {
+        let active = self.ws.active_tab;
+        match name {
+            "focus-command" | "new-tab" => {
+                if !self.sidebar_visible {
+                    self.toggle_sidebar();
+                }
+                if let Some(host) = self
+                    .sidebar
+                    .as_ref()
+                    .and_then(|v| v.browser())
+                    .and_then(|b| b.host())
+                {
+                    host.set_focus(1);
+                }
+                self.sidebar_js("quaoar.focusCommand()");
+            }
+            "close-tab" => {
+                if let Some(id) = active {
+                    self.close(id);
+                }
+            }
+            "toggle-pin" | "pin-tab" => {
+                if let Some(id) = active {
+                    match self.ws.locate(id) {
+                        Some(TabSection::Today(_)) => drop(self.ws.pin_tab(id)),
+                        Some(_) => drop(self.ws.unpin_tab(id)),
+                        None => {}
+                    }
+                }
+            }
+            "toggle-sidebar" => self.toggle_sidebar(),
+            "new-space" => return self.handle(SidebarMsg::NewSpace),
+            "split-view" => {
+                // Split the active tab with the most recently used other tab.
+                let other = self
+                    .ws
+                    .all_tabs()
+                    .filter(|t| Some(t.id) != active)
+                    .max_by_key(|t| t.last_active)
+                    .map(|t| t.id);
+                if let Some(other) = other {
+                    self.split_with(other);
+                }
+            }
+            "archive-now" => {
+                let saved = self.ws.settings.archive_after_secs.replace(0);
+                let archived = self.ws.archive_idle(now());
+                self.ws.settings.archive_after_secs = saved;
+                for id in archived {
+                    self.unload(id);
+                }
+            }
+            "copy-url" => {
+                if let Some(tab) = active.and_then(|id| self.ws.tab(id).ok()) {
+                    self.sidebar_js(&format!("quaoar.copy({})", json!(tab.url)));
+                }
+            }
+            "back" | "forward" | "reload" | "devtools" => {
+                let Some(browser) = active
+                    .and_then(|id| self.views.get(&id))
+                    .and_then(|v| v.browser())
+                else {
+                    return;
+                };
+                match name {
+                    "back" => browser.go_back(),
+                    "forward" => browser.go_forward(),
+                    "reload" => browser.reload(),
+                    _ => {
+                        if let Some(host) = browser.host() {
+                            host.show_dev_tools(
+                                Some(&WindowInfo::default()),
+                                None,
+                                Some(&BrowserSettings::default()),
+                                None,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
+            _ => eprintln!("quaoar: action {name:?} is not implemented yet"),
+        }
+        self.render();
+    }
+
+    fn open_url(&mut self, url: &str) {
+        let id = self.ws.open_tab(url, now());
+        self.show(id);
+    }
+
+    /// Focuses a tab, creating its web view if it is not loaded.
+    fn show(&mut self, id: TabId) {
+        if self.ws.activate_tab(id, now()).is_err() {
+            return;
+        }
+        if let Some(split) = self.ws.split_containing(id) {
+            self.shown = split.tabs.clone();
+        } else {
+            self.shown = vec![id];
+        }
+        for tab in self.shown.clone() {
+            self.ensure_view(tab);
+        }
+        self.place_views();
+        if let Some(title) = self.ws.tab(id).ok().map(|t| t.display_title().to_string()) {
+            self.set_window_title(&title);
+        }
+        self.render();
+    }
+
+    fn ensure_view(&mut self, id: TabId) {
+        if self.views.contains_key(&id) {
+            return;
+        }
+        let Ok(url) = self.ws.tab(id).map(|t| t.url.clone()) else {
+            return;
+        };
+        let view = browser_view_create(
+            Some(&mut handlers::TabClient::new(id)),
+            Some(&CefString::from(url.as_str())),
+            Some(&BrowserSettings::default()),
+            None,
+            None,
+            Some(&mut handlers::TabViewDelegate::new()),
+        );
+        if let Some(view) = view {
+            self.views.insert(id, view);
+        }
+    }
+
+    /// Puts the shown tab(s) into the content panel.
+    fn place_views(&mut self) {
+        let Some(content) = self.content.clone() else {
+            return;
+        };
+        content.remove_all_child_views();
+        let orientation = self
+            .shown
+            .first()
+            .and_then(|&id| self.ws.split_containing(id))
+            .map(|s| s.orientation);
+        let layout = content.set_to_box_layout(Some(&BoxLayoutSettings {
+            horizontal: (orientation != Some(SplitOrientation::Vertical)) as i32,
+            between_child_spacing: if orientation.is_some() { 6 } else { 0 },
+            cross_axis_alignment: AxisAlignment::STRETCH,
+            ..Default::default()
+        }));
+        for id in &self.shown {
+            if let Some(view) = self.views.get(id) {
+                let mut view = View::from(view);
+                content.add_child_view(Some(&mut view));
+                if let Some(layout) = &layout {
+                    layout.set_flex_for_view(Some(&mut view), 1);
+                }
+            }
+        }
+        content.layout();
+        if let Some(view) = self.ws.active_tab.and_then(|id| self.views.get(&id)) {
+            view.request_focus();
+        }
+    }
+
+    /// Shows the active tab, or something sensible when there is none.
+    fn show_fallback(&mut self) {
+        let space = self.ws.active_space();
+        let next = self
+            .ws
+            .active_tab
+            .or_else(|| space.today.first().map(|t| t.id))
+            .or_else(|| first_pinned(&space.pinned))
+            .or_else(|| self.ws.favorites.first().map(|t| t.id));
+        match next {
+            Some(id) => self.show(id),
+            None => {
+                self.shown.clear();
+                self.place_views();
+                self.set_window_title("Quaoar");
+                self.render();
+                self.action("focus-command");
+            }
+        }
+    }
+
+    fn close(&mut self, id: TabId) {
+        let was_shown = self.shown.contains(&id);
+        if self.ws.close_tab(id, now()).is_err() {
+            return;
+        }
+        self.unload(id);
+        if was_shown {
+            self.ws.active_tab = None;
+            self.shown.retain(|&t| t != id);
+            self.show_fallback();
+        }
+    }
+
+    /// Drops a tab's web view (the tab itself may remain, e.g. when pinned).
+    fn unload(&mut self, id: TabId) {
+        if let Some(view) = self.views.remove(&id) {
+            PENDING_CLOSE.with(|p| p.borrow_mut().push(view));
+        }
+        self.shown.retain(|&t| t != id);
+    }
+
+    fn switch_space(&mut self, id: quaoar_core::SpaceId) {
+        if self.ws.switch_space(id).is_ok() {
+            self.show_fallback();
+        }
+    }
+
+    fn split_with(&mut self, other: TabId) {
+        let Some(active) = self.ws.active_tab else {
+            return;
+        };
+        if active == other {
+            return;
+        }
+        if self
+            .ws
+            .create_split(&[active, other], SplitOrientation::Horizontal)
+            .is_ok()
+        {
+            self.show(active);
+        }
+    }
+
+    fn toggle_sidebar(&mut self) {
+        self.sidebar_visible = !self.sidebar_visible;
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.set_visible(self.sidebar_visible as i32);
+        }
+        if let Some(window) = &self.window {
+            window.layout();
+        }
+    }
+
+    fn set_window_title(&self, title: &str) {
+        if let Some(window) = &self.window {
+            window.set_title(Some(&CefString::from(format!("{title} — Quaoar").as_str())));
+        }
+    }
+
+    fn sidebar_js(&self, code: &str) {
+        if let Some(frame) = self
+            .sidebar
+            .as_ref()
+            .and_then(|v| v.browser())
+            .and_then(|b| b.main_frame())
+        {
+            frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+        }
+    }
+
+    /// Pushes the current workspace to the sidebar and saves the session.
+    fn render(&mut self) {
+        let ws = &self.ws;
+        let tab = |t: &Tab| {
+            json!({
+                "id": t.id.0,
+                "title": t.display_title(),
+                "url": t.url,
+                "favicon": t.favicon_url,
+                "loaded": self.views.contains_key(&t.id),
+                "active": ws.active_tab == Some(t.id),
+                "split": ws.split_containing(t.id).is_some(),
+            })
+        };
+        fn node(n: &Node, tab: &dyn Fn(&Tab) -> Value) -> Value {
+            match n {
+                Node::Tab(t) => {
+                    let mut v = tab(t);
+                    v["type"] = json!("tab");
+                    v
+                }
+                Node::Folder(f) => json!({
+                    "type": "folder",
+                    "id": f.id.0,
+                    "name": f.name,
+                    "collapsed": f.collapsed,
+                    "children": f.children.iter().map(|c| node(c, tab)).collect::<Vec<_>>(),
+                }),
+            }
+        }
+        let space = ws.active_space();
+        let model = json!({
+            "spaces": ws.spaces.iter().map(|s| json!({
+                "id": s.id.0, "name": s.name, "icon": s.icon, "color": s.color,
+                "active": s.id == ws.active_space,
+            })).collect::<Vec<_>>(),
+            "space": { "name": space.name, "color": space.color },
+            "favorites": ws.favorites.iter().map(tab).collect::<Vec<_>>(),
+            "pinned": space.pinned.iter().map(|n| node(n, &tab)).collect::<Vec<_>>(),
+            "today": space.today.iter().map(tab).collect::<Vec<_>>(),
+            "archived": ws.archive.len(),
+        });
+        self.sidebar_js(&format!("window.quaoar && quaoar.render({model})"));
+        self.save();
+    }
+
+    fn save(&self) {
+        if let Err(e) = quaoar_core::save(&self.ws, &self.session_path) {
+            eprintln!("quaoar: could not save session: {e}");
+        }
+    }
+}
+
+fn first_pinned(nodes: &[Node]) -> Option<TabId> {
+    nodes.iter().find_map(|n| match n {
+        Node::Tab(t) => Some(t.id),
+        Node::Folder(f) => first_pinned(&f.children),
+    })
+}
+
+fn data_uri(content: &str, mime: &str) -> String {
+    let encoded = CefString::from(&base64_encode(Some(content.as_bytes())));
+    let encoded = CefString::from(&uriencode(Some(&encoded), 0)).to_string();
+    format!("data:{mime};base64,{encoded}")
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

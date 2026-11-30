@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/core"]
+members = ["crates/core", "crates/shell"]
+# `cargo test` at the root stays fast and needs no Chromium download.
+default-members = ["crates/core"]
 
 [workspace.package]
 edition = "2024"

@@ -36,15 +36,17 @@ Shell features (planned):
 │ │  local HTML  │                                       │ │
 │ │  UI)         │                                       │ │
 │ └──────────┘ └────────────────────────────────────────┘ │
-│        ▲  JS ⇄ Rust via CEF message router                │
+│        ▲  JS ⇄ Rust: console.log("quaoar:…") / JS calls   │
 │        ▼                                                  │
 │   quaoar_core::Workspace   ── save/load ──▶ session.json  │
 └──────────────────────────────────────────────────────────┘
 ```
 
-- The sidebar and command bar are a small local web UI (HTML/CSS/TS) loaded in their own CEF
-  `BrowserView`, talking to Rust through CEF's message router. This keeps the chrome
-  cross-platform and easy to style.
+- The sidebar and command bar are a small local web UI (`crates/shell/src/ui/sidebar.html`,
+  embedded in the binary and loaded as a `data:` URL) in their own CEF `BrowserView`. It sends
+  JSON messages to Rust as `console.log("quaoar:{…}")`, which only the sidebar's client
+  interprets, and Rust updates it with `execute_java_script`. A move to CEF's message router
+  (renderer-side process handler) is planned once the UI grows.
 - The shell keeps a `HashMap<TabId, BrowserView>`; `quaoar-core` is the single source of truth
   for what exists, the shell only creates/destroys/places views. Unloaded pinned tabs have no view.
 - CEF callbacks (`on_address_change`, `on_title_change`, `on_favicon_urlchange`) feed
@@ -52,13 +54,17 @@ Shell features (planned):
 
 ## Milestones
 
-1. **Shell skeleton** — port the `cefsimple` example from `cef-rs`; one window, one tab, `--url`.
-   Bundling helper processes on macOS via `cef`'s `bundle-cef-app`.
-2. **Sidebar + tabs** — local HTML sidebar, open/close/switch tabs backed by `Workspace`,
-   session restore.
-3. **Spaces, pinning, folders, favorites** — drag and drop in the sidebar.
-4. **Command bar** — `Cmd/Ctrl+T` overlay over `Workspace::command_bar`.
-5. **Auto-archive + archive view.**
-6. **Split view.**
+1. ~~**Shell skeleton**~~ — done: CEF process setup, Views window, `--url`.
+2. ~~**Sidebar + tabs**~~ — done: open/close/switch tabs backed by `Workspace`, session restore.
+3. **Spaces, pinning, folders, favorites** — done except drag and drop and renaming (spaces,
+   folders) in the sidebar.
+4. ~~**Command bar**~~ — done.
+5. **Auto-archive + archive view** — auto-archive and restoring via the command bar done; a
+   dedicated archive list is still to do.
+6. **Split view** — two tabs done; 3–4 tabs, vertical layout and resizing to do.
 7. **Peek window, profiles per space.**
-8. **Packaging** — signed `.app`, AppImage/`.deb`, Windows installer.
+8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),
+   AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.
+
+Also open: enable the Chromium sandbox (currently `no_sandbox`), confirm-on-close for pages with
+`beforeunload` handlers (close is forced today), tab context menus and a settings page.
