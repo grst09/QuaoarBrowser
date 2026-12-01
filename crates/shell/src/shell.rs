@@ -315,6 +315,8 @@ enum SidebarMsg {
     NewSpace,
     ToggleFolder { id: u64 },
     NewFolder,
+    RenameSpace { id: u64, name: String },
+    RenameFolder { id: u64, name: String },
     Query { q: String },
     Choose { q: String, index: usize },
     Action { name: String },
@@ -403,11 +405,29 @@ impl Shell {
                     colors[n % colors.len()],
                 );
                 self.switch_space(id);
+                // Start with the new space's name ready to type over.
+                self.render();
+                self.sidebar_js("quaoar.editSpace()");
+                return;
             }
             SidebarMsg::ToggleFolder { id } => drop(self.ws.toggle_folder(FolderId(id))),
             SidebarMsg::NewFolder => {
                 let space = self.ws.active_space;
-                drop(self.ws.create_folder(space, "New Folder", None));
+                if let Ok(id) = self.ws.create_folder(space, "New Folder", None) {
+                    self.render();
+                    self.sidebar_js(&format!("quaoar.editFolder({})", id.0));
+                    return;
+                }
+            }
+            SidebarMsg::RenameSpace { id, name } => {
+                if let Err(e) = self.ws.rename_space(SpaceId(id), &name) {
+                    eprintln!("quaoar: rename rejected: {e}");
+                }
+            }
+            SidebarMsg::RenameFolder { id, name } => {
+                if let Err(e) = self.ws.rename_folder(FolderId(id), &name) {
+                    eprintln!("quaoar: rename rejected: {e}");
+                }
             }
             SidebarMsg::Query { q } => {
                 let results: Vec<Value> = self
@@ -750,7 +770,8 @@ impl Shell {
                 "id": s.id.0, "name": s.name, "icon": s.icon, "color": s.color,
                 "active": s.id == ws.active_space,
             })).collect::<Vec<_>>(),
-            "space": { "name": space.name, "color": space.color },
+            "space": { "id": space.id.0, "name": space.name, "icon": space.icon, "color": space.color },
+            "max_name": quaoar_core::MAX_NAME_CHARS,
             "favorites": ws.favorites.iter().map(tab).collect::<Vec<_>>(),
             "pinned": space.pinned.iter().map(|n| node(n, &tab)).collect::<Vec<_>>(),
             "today": space.today.iter().map(tab).collect::<Vec<_>>(),

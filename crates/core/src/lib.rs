@@ -17,4 +17,4 @@ pub use model::{
 };
 pub use moves::{DropTarget, NodeRef, Section};
 pub use persist::{load, save};
-pub use workspace::{Error, Settings, Workspace};
+pub use workspace::{Error, MAX_NAME_CHARS, Settings, Workspace};

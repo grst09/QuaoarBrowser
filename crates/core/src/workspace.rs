@@ -16,6 +16,8 @@ pub enum Error {
     InvalidSplit,
     #[error("that item cannot be dropped there")]
     InvalidMove,
+    #[error("names cannot be empty")]
+    EmptyName,
     #[error("no archived tab at index {0}")]
     NoSuchArchived(usize),
 }
@@ -130,6 +132,14 @@ impl Workspace {
                 _ => self.active_tab = None,
             }
         }
+        Ok(())
+    }
+
+    /// Renames a space. Surrounding whitespace is trimmed and long names are
+    /// cut to [`MAX_NAME_CHARS`].
+    pub fn rename_space(&mut self, id: SpaceId, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.space_mut(id)?.name = name;
         Ok(())
     }
 
@@ -391,6 +401,19 @@ impl Workspace {
         Ok(())
     }
 
+    /// Renames a folder. Surrounding whitespace is trimmed and long names are
+    /// cut to [`MAX_NAME_CHARS`].
+    pub fn rename_folder(&mut self, folder: FolderId, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        for space in &mut self.spaces {
+            if let Some(f) = find_folder_mut(&mut space.pinned, folder) {
+                f.name = name;
+                return Ok(());
+            }
+        }
+        Err(Error::NoSuchFolder(folder))
+    }
+
     pub fn toggle_folder(&mut self, folder: FolderId) -> Result<bool> {
         for space in &mut self.spaces {
             if let Some(f) = find_folder_mut(&mut space.pinned, folder) {
@@ -534,6 +557,19 @@ fn collect_tabs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Tab>) {
             Node::Tab(t) => out.push(t),
             Node::Folder(f) => collect_tabs(&f.children, out),
         }
+    }
+}
+
+/// Longest space or folder name, in characters.
+pub const MAX_NAME_CHARS: usize = 60;
+
+fn clean_name(name: &str) -> Result<String> {
+    let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+    let name = name.trim_end().to_string();
+    if name.is_empty() {
+        Err(Error::EmptyName)
+    } else {
+        Ok(name)
     }
 }
 
@@ -788,6 +824,53 @@ mod tests {
         assert!(ws.tab(a).is_err());
         assert_eq!(
             ws.create_folder(space, "x", Some(FolderId(999))),
+            Err(Error::NoSuchFolder(FolderId(999)))
+        );
+    }
+
+    #[test]
+    fn renaming_spaces_and_folders() {
+        let mut ws = Workspace::new();
+        let space = ws.active_space;
+        let outer = ws.create_folder(space, "New Folder", None).unwrap();
+        let inner = ws.create_folder(space, "New Folder", Some(outer)).unwrap();
+
+        ws.rename_space(space, "  Home  ").unwrap();
+        assert_eq!(ws.active_space().name, "Home");
+        ws.rename_folder(inner, "Reading list").unwrap();
+        let Node::Folder(f) = &ws.active_space().pinned[0] else {
+            panic!()
+        };
+        let Node::Folder(g) = &f.children[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (f.name.as_str(), g.name.as_str()),
+            ("New Folder", "Reading list")
+        );
+
+        // Empty names are refused and leave the old name in place.
+        assert_eq!(ws.rename_space(space, "   "), Err(Error::EmptyName));
+        assert_eq!(ws.rename_folder(outer, ""), Err(Error::EmptyName));
+        assert_eq!(ws.active_space().name, "Home");
+
+        // Long names are cut, without trailing spaces left at the cut.
+        let long = format!("{} {}", "a".repeat(59), "b".repeat(10));
+        ws.rename_space(space, &long).unwrap();
+        assert_eq!(ws.active_space().name, "a".repeat(59));
+        // Multi-byte characters are counted as characters, not bytes.
+        ws.rename_folder(outer, &"🪐".repeat(70)).unwrap();
+        let Node::Folder(f) = &ws.active_space().pinned[0] else {
+            panic!()
+        };
+        assert_eq!(f.name.chars().count(), MAX_NAME_CHARS);
+
+        assert_eq!(
+            ws.rename_space(SpaceId(999), "x"),
+            Err(Error::NoSuchSpace(SpaceId(999)))
+        );
+        assert_eq!(
+            ws.rename_folder(FolderId(999), "x"),
             Err(Error::NoSuchFolder(FolderId(999)))
         );
     }

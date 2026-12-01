@@ -76,6 +76,18 @@
   .footer .on { background: var(--active); }
   .archived { font-size: 11px; color: var(--fg-dim); padding: 0 6px; }
 
+  /* space header and renaming */
+  .space-head { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 8px; margin: 0 0 6px; border-radius: 8px; }
+  .space-head .title { flex: 1; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; }
+  .space-head .glyph { font-size: 15px; }
+  .space-head .edit { display: none; width: 22px; height: 22px; font-size: 12px; color: var(--fg-dim); }
+  .space-head:hover .edit { display: block; }
+  .rename-input {
+    flex: 1; min-width: 0; height: 24px; padding: 0 6px; font: inherit; color: var(--fg);
+    background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 6px; outline: none;
+  }
+  .space-head .rename-input { font-size: 14px; font-weight: 600; }
+
   /* drag and drop */
   .favorites.empty { display: none; }
   /* Empty drop zones keep their size so nothing shifts when a drag starts. */
@@ -122,6 +134,7 @@
     <div id="fav-pad" data-zone="favorites">Drop here to add to favorites</div>
   </div>
   <div class="scroll">
+    <div class="space-head"><span class="glyph" id="space-icon"></span><span class="title" id="space-name" title="Double-click to rename"></span><button class="edit" id="space-rename" title="Rename space">✎</button></div>
     <div class="favorites" id="favorites" data-zone="favorites"></div>
     <div class="label"><span>PINNED</span><button id="new-folder" title="New folder">+ Folder</button></div>
     <div id="pinned" data-zone="pinned"></div>
@@ -190,7 +203,13 @@
     if (node.type === "tab") return tabRow(node, true);
     const wrap = el("div", "folder" + (node.collapsed ? " collapsed" : ""));
     const head = el("div", "row");
-    head.append(el("div", "icon", node.collapsed ? "▸" : "▾"), el("div", "title", node.name));
+    const name = el("div", "title", node.name);
+    const acts = el("div", "acts");
+    const rename = el("button", null, "✎");
+    rename.title = "Rename folder";
+    rename.onclick = (e) => { e.stopPropagation(); editFolder(node.id); };
+    acts.append(rename);
+    head.append(el("div", "icon", node.collapsed ? "▸" : "▾"), name, acts);
     head.onclick = () => send({ cmd: "toggle_folder", id: node.id });
     head.dataset.collapsed = node.collapsed ? "1" : "";
     draggable(head, "folder", node.id, "pinned", node.name);
@@ -250,7 +269,7 @@
     node.dataset.id = id;
     node.dataset.section = section;
     node.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.target.closest(".acts")) return;
+      if (e.button !== 0 || e.target.closest(".acts, input")) return;
       press = { node, x: e.clientX, y: e.clientY, pointer: e.pointerId, item: { kind, id }, label };
     });
   }
@@ -349,11 +368,7 @@
       // Swallow the click that the releasing pointerup produces.
       suppressClick = true;
       drag = null;
-      if (pendingModel) {
-        const m = pendingModel;
-        pendingModel = null;
-        window.quaoar.render(m);
-      }
+      flushRender();
     }
     press = null;
   }
@@ -385,9 +400,72 @@
   // ...but never let a stale flag eat a later, unrelated click.
   document.addEventListener("pointerdown", () => (suppressClick = false), true);
 
+  // ---- renaming
+  let editing = null, model = null;
+
+  function flushRender() {
+    if (pendingModel && !drag && !editing) {
+      const m = pendingModel;
+      pendingModel = null;
+      window.quaoar.render(m);
+    }
+  }
+
+  // Swaps a label for a text box. Enter or clicking away saves, Escape cancels.
+  function editInline(label, onSave) {
+    if (editing) editing.finish(false);
+    const before = label.textContent;
+    const input = el("input", "rename-input");
+    input.value = before;
+    input.maxLength = (model && model.max_name) || 60;
+    input.spellcheck = false;
+    label.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      editing = null;
+      const name = input.value.trim();
+      input.replaceWith(label);
+      if (save && name && name !== before) {
+        label.textContent = name;
+        onSave(name);
+      }
+      flushRender();
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(true));
+    for (const ev of ["click", "dblclick", "pointerdown"]) input.addEventListener(ev, (e) => e.stopPropagation());
+    editing = { finish };
+  }
+
+  function editFolder(id) {
+    const head = document.querySelector(`[data-drag="folder"][data-id="${id}"]`);
+    const label = head && head.querySelector(".title");
+    if (label) editInline(label, (name) => send({ cmd: "rename_folder", id, name }));
+  }
+
+  function editSpace() {
+    if (!model) return;
+    const id = model.space.id;
+    editInline($("space-name"), (name) => send({ cmd: "rename_space", id, name }));
+  }
+
+  $("space-rename").onclick = editSpace;
+  $("space-name").ondblclick = editSpace;
+
   window.quaoar = {
     render(m) {
-      if (drag) { pendingModel = m; return; }
+      if (drag || editing) { pendingModel = m; return; }
+      model = m;
+      $("space-icon").textContent = m.space.icon;
+      $("space-name").textContent = m.space.name;
       document.documentElement.style.setProperty("--space", m.space.color);
       $("favorites").replaceChildren(...m.favorites.map((t) => {
         const f = el("div", "fav" + (t.active ? " active" : ""));
@@ -412,6 +490,8 @@
     },
     results(list) { items = list; sel = 0; showResults(); },
     focusCommand() { q.focus(); q.select(); },
+    editFolder,
+    editSpace,
     copy(text) { navigator.clipboard.writeText(text).catch(() => {}); },
   };
   send({ cmd: "ready" });

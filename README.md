@@ -20,6 +20,8 @@ What works today:
 - Drag and drop in the sidebar: reorder tabs and folders, drop tabs into folders, drag between
   today / pinned / favorites (pinning or unpinning on the way), or onto a space to move it there.
   With no favorites yet, the command bar becomes the favorites drop zone while dragging.
+- Rename spaces (double-click the space name or its ✎) and folders (✎ on hover); new spaces and
+  folders start in rename mode. Enter or clicking away saves, Escape cancels.
 - Command bar (`Ctrl/Cmd+T` or `Ctrl/Cmd+L`): fuzzy search over tabs, spaces, archived tabs and
   actions; otherwise opens the URL or searches the web
 - Spaces with their own colour, `Ctrl/Cmd+1…9` to switch
