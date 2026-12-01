@@ -142,6 +142,22 @@
   .ap-foot { display: flex; justify-content: flex-end; padding: 8px 10px; border-top: 1px solid var(--line); }
   .ap-foot button { padding: 5px 10px; background: rgba(255, 255, 255, 0.08); }
 
+  /* context menu and toast */
+  #menu {
+    position: fixed; z-index: 50; display: none; min-width: 190px; max-width: 240px; padding: 4px;
+    border-radius: 9px; background: #17151f; border: 1px solid var(--line); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+  }
+  #menu.open { display: block; }
+  #menu button { display: flex; width: 100%; gap: 8px; align-items: center; padding: 6px 8px; text-align: left; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #menu button .k { width: 16px; text-align: center; color: var(--fg-dim); flex: none; }
+  #menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+  #menu .sub { padding: 4px 8px 2px; font-size: 11px; color: var(--fg-dim); }
+  #toast {
+    position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); z-index: 60; display: none;
+    padding: 6px 12px; border-radius: 8px; background: #17151f; border: 1px solid var(--line); font-size: 12px;
+  }
+  #toast.show { display: block; }
+
   /* drag and drop */
   .favorites.empty { display: none; }
   /* Empty drop zones keep their size so nothing shifts when a drag starts. */
@@ -205,6 +221,8 @@
   </div>
 <div id="drop-line"></div>
 <div id="popover"></div>
+<div id="menu"></div>
+<div id="toast"></div>
 <div id="archive-panel">
   <div class="ap-head"><span>Archive</span><button id="ap-close" title="Close (Esc)">×</button></div>
   <input class="pop-input" id="ap-filter" placeholder="Filter archived tabs" spellcheck="false">
@@ -716,6 +734,134 @@
     send({ cmd: "clear_archive" });
   };
 
+  // ---- toast
+  let copyBox = null, toastTimer = null;
+  function toast(text) {
+    const t = $("toast");
+    t.textContent = text;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 1400);
+  }
+
+  // ---- context menu
+  const menu = $("menu");
+  function openMenu(x, y, items) {
+    closePopover();
+    menu.replaceChildren();
+    for (const it of items) {
+      if (it === "-") { menu.append(el("hr")); continue; }
+      if (it.header) { menu.append(el("div", "sub", it.header)); continue; }
+      const b = el("button");
+      b.append(el("span", "k", it.icon || ""), el("span", null, it.label));
+      if (it.danger) b.classList.add("danger");
+      b.onclick = (e) => { e.stopPropagation(); closeMenu(); it.run(); };
+      menu.append(b);
+    }
+    menu.classList.add("open");
+    // Keep it on screen.
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + "px";
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - h - 4)) + "px";
+  }
+  function closeMenu() { menu.classList.remove("open"); }
+  document.addEventListener("pointerdown", (e) => {
+    if (menu.classList.contains("open") && !menu.contains(e.target)) closeMenu();
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+  scroller.addEventListener("scroll", closeMenu);
+
+  // Finds the model object for a sidebar tab/folder by id.
+  function findNode(kind, id) {
+    const walk = (nodes) => {
+      for (const n of nodes) {
+        if ((n.type === "folder" ? "folder" : "tab") === kind && n.id === id) return n;
+        if (n.type === "folder") { const f = walk(n.children); if (f) return f; }
+      }
+      return null;
+    };
+    if (kind === "tab") return model.favorites.find((t) => t.id === id) || model.today.find((t) => t.id === id) || walk(model.pinned);
+    return walk(model.pinned);
+  }
+
+  function tabMenu(node, x, y) {
+    const id = Number(node.dataset.id), section = node.dataset.section;
+    const tab = findNode("tab", id);
+    if (!tab) return;
+    const items = [];
+    if (tab.beside) items.push({ icon: "⊟", label: "Remove from split view", run: () => send({ cmd: "leave_split", id }) });
+    else if (!tab.active) items.push({ icon: "◫", label: "Open in split view", run: () => send({ cmd: "split", id }) });
+    items.push(
+      { icon: "⧉", label: "Duplicate", run: () => send({ cmd: "tab_action", id, name: "duplicate" }) },
+      { icon: "⎘", label: "Copy URL", run: () => window.quaoar.copy(tab.url) },
+    );
+    if (tab.loaded) items.push({ icon: "⟳", label: "Reload", run: () => send({ cmd: "tab_action", id, name: "reload" }) });
+    items.push("-");
+    if (section === "today") {
+      items.push({ icon: "↑", label: "Pin", run: () => send({ cmd: "pin", id }) });
+      items.push({ icon: "★", label: "Add to favorites", run: () => send({ cmd: "favorite", id }) });
+    } else {
+      items.push({ icon: "↺", label: "Back to pinned page", run: () => send({ cmd: "tab_action", id, name: "reset" }) });
+      if (section === "pinned") items.push({ icon: "★", label: "Add to favorites", run: () => send({ cmd: "favorite", id }) });
+      items.push({ icon: "↓", label: section === "favorites" ? "Remove from favorites" : "Unpin", run: () => send({ cmd: "unpin", id }) });
+    }
+    const others = model.spaces.filter((s) => !s.active);
+    if (others.length) {
+      items.push("-", { header: "Move to space" });
+      for (const s of others) {
+        items.push({ icon: s.icon, label: s.name, run: () => send({ cmd: "move", item: { kind: "tab", id }, target: { type: "space", id: s.id } }) });
+      }
+    }
+    items.push("-", {
+      icon: "×", label: section === "today" ? "Close tab" : "Unload tab", danger: section === "today",
+      run: () => send({ cmd: "close", id }),
+    });
+    openMenu(x, y, items);
+  }
+
+  function folderMenu(node, x, y) {
+    const id = Number(node.dataset.id);
+    const folder = findNode("folder", id);
+    if (!folder) return;
+    const items = [
+      { icon: "✎", label: "Rename", run: () => editFolder(id) },
+      { icon: folder.collapsed ? "▾" : "▸", label: folder.collapsed ? "Expand" : "Collapse", run: () => send({ cmd: "toggle_folder", id }) },
+    ];
+    const others = model.spaces.filter((s) => !s.active);
+    if (others.length) {
+      items.push("-", { header: "Move to space" });
+      for (const s of others) {
+        items.push({ icon: s.icon, label: s.name, run: () => send({ cmd: "move", item: { kind: "folder", id }, target: { type: "space", id: s.id } }) });
+      }
+    }
+    items.push("-", { icon: "×", label: "Delete folder", danger: true, run: () => deleteFolder(folder, node) });
+    openMenu(x, y, items);
+  }
+
+  function spaceMenu(btn, x, y) {
+    const id = Number(btn.dataset.space);
+    const space = model.spaces.find((s) => s.id === id);
+    if (!space) return;
+    const items = [
+      { icon: "✎", label: "Rename…", run: () => send({ cmd: "space_edit", id, what: "rename" }) },
+      { icon: "🎨", label: "Icon and colour…", run: () => send({ cmd: "space_edit", id, what: "style" }) },
+    ];
+    if (!space.active) items.unshift({ icon: space.icon, label: `Switch to ${space.name}`, run: () => send({ cmd: "space", id }) });
+    openMenu(x, y, items);
+  }
+
+  document.addEventListener("contextmenu", (e) => {
+    // Text boxes keep their usual menu.
+    if (e.target.closest("input, textarea")) return;
+    e.preventDefault();
+    if (drag || editing) return;
+    const space = e.target.closest("[data-space]");
+    const node = e.target.closest("[data-drag]");
+    if (space) spaceMenu(space, e.clientX, e.clientY);
+    else if (node && node.dataset.drag === "folder") folderMenu(node, e.clientX, e.clientY);
+    else if (node) tabMenu(node, e.clientX, e.clientY);
+  });
+
   $("space-icon").onclick = spaceSettings;
   $("space-rename").onclick = editSpace;
   $("space-name").ondblclick = editSpace;
@@ -757,11 +903,28 @@
     },
     results(list) { items = list; sel = 0; showResults(); },
     focusCommand() { q.focus(); q.select(); },
+    spaceSettings,
     editFolder,
     editSpace,
     openArchive,
     archive(items, now) { archiveItems = items; archiveNow = now; drawArchive(); },
-    copy(text) { navigator.clipboard.writeText(text).catch(() => {}); },
+    // Selects the text in a scratch box and asks Rust to run Chromium's copy
+    // command on it (navigator.clipboard isn't available to a data: page).
+    copy(text) {
+      const ta = el("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.append(ta);
+      ta.focus();
+      ta.select();
+      copyBox = ta;
+      send({ cmd: "copy_selection" });
+    },
+    copied() {
+      if (copyBox) copyBox.remove();
+      copyBox = null;
+      toast("URL copied");
+    },
   };
   send({ cmd: "ready" });
 })();

@@ -67,4 +67,4 @@ Shell features (planned):
    AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.
 
 Also open: enable the Chromium sandbox (currently `no_sandbox`), confirm-on-close for pages with
-`beforeunload` handlers (close is forced today), tab context menus and a settings page.
+`beforeunload` handlers (close is forced today), and a settings page.

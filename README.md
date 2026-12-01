@@ -30,6 +30,8 @@ What works today:
 - Split view of up to 4 tabs, side by side or stacked; add (◫), remove (⊟ on a tab), flip (⇅) or
   close it; clicking into a pane makes it the active tab
 - Links that open new windows become tabs
+- Right-click menus on tabs (split, duplicate, copy URL, reload, pin/favorite, back to pinned page,
+  move to space, close), folders (rename, collapse, move, delete) and space buttons
 - Unpinned tabs idle for 12 h are archived; closing a tab archives it; closing a pinned tab unloads it
 - Archive panel (click "N archived" or "Show Archive" in the command bar): filter, restore, remove or clear
 - Session saved continuously and restored on launch

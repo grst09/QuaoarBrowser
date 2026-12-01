@@ -379,6 +379,18 @@ enum SidebarMsg {
     LeaveSplit {
         id: u64,
     },
+    /// Per-tab actions from the context menu.
+    TabAction {
+        id: u64,
+        name: String,
+    },
+    /// Switch to a space, then open its rename box or style panel.
+    SpaceEdit {
+        id: u64,
+        what: String,
+    },
+    /// The sidebar selected text to copy (see `quaoar.copy`).
+    CopySelection,
     Query {
         q: String,
     },
@@ -533,6 +545,35 @@ impl Shell {
                 self.send_archive();
             }
             SidebarMsg::LeaveSplit { id } => self.leave_split(TabId(id)),
+            SidebarMsg::TabAction { id, name } => self.tab_action(TabId(id), &name),
+            SidebarMsg::SpaceEdit { id, what } => {
+                self.switch_space(SpaceId(id));
+                self.render();
+                match what.as_str() {
+                    "rename" => self.sidebar_js("quaoar.editSpace()"),
+                    _ => self.sidebar_js("quaoar.spaceSettings()"),
+                }
+                return;
+            }
+            SidebarMsg::CopySelection => {
+                // Chromium's own copy command works where the async clipboard
+                // API doesn't (the sidebar is a data: page, not a secure context).
+                if let Some(frame) = self.sidebar_frame() {
+                    frame.copy();
+                }
+                self.sidebar_js("quaoar.copied()");
+                // Give keyboard focus back to the page.
+                if let Some(host) = self
+                    .ws
+                    .active_tab
+                    .and_then(|id| self.views.get(&id))
+                    .and_then(|v| v.browser())
+                    .and_then(|b| b.host())
+                {
+                    host.set_focus(1);
+                }
+                return;
+            }
             SidebarMsg::ClearArchive => {
                 self.ws.clear_archive();
                 self.send_archive();
@@ -897,14 +938,53 @@ impl Shell {
         }
     }
 
-    fn sidebar_js(&self, code: &str) {
-        if let Some(frame) = self
-            .sidebar
+    fn sidebar_frame(&self) -> Option<Frame> {
+        self.sidebar
             .as_ref()
             .and_then(|v| v.browser())
             .and_then(|b| b.main_frame())
-        {
+    }
+
+    fn sidebar_js(&self, code: &str) {
+        if let Some(frame) = self.sidebar_frame() {
             frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+        }
+    }
+
+    fn tab_action(&mut self, id: TabId, name: &str) {
+        let Ok(tab) = self.ws.tab(id).map(|t| (t.url.clone(), t.title.clone())) else {
+            return;
+        };
+        match name {
+            "duplicate" => {
+                let copy = self.ws.open_tab(&tab.0, now());
+                // Next to the original when it's a today tab; otherwise on top.
+                if matches!(self.ws.locate(id), Some(TabSection::Today(_))) {
+                    drop(self.ws.move_tab(copy, DropTarget::After(NodeRef::Tab(id))));
+                }
+                self.show(copy);
+            }
+            "copy-url" => self.sidebar_js(&format!("quaoar.copy({})", json!(tab.0))),
+            "reload" => {
+                if let Some(b) = self.views.get(&id).and_then(|v| v.browser()) {
+                    b.reload();
+                }
+            }
+            "reset" => {
+                // Pinned tab back to its home URL.
+                if let Some(home) = self.ws.tab(id).ok().and_then(|t| t.home_url.clone()) {
+                    drop(self.ws.update_tab(id, &home, &tab.1));
+                    if let Some(frame) = self
+                        .views
+                        .get(&id)
+                        .and_then(|v| v.browser())
+                        .and_then(|b| b.main_frame())
+                    {
+                        frame.load_url(Some(&CefString::from(home.as_str())));
+                    }
+                }
+            }
+            _ => eprintln!("quaoar: unknown tab action {name:?}"),
         }
     }
 
