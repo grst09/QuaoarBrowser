@@ -29,7 +29,10 @@ What works today:
 - Spaces with their own colour, `Ctrl/Cmd+1…9` to switch
 - Split view of up to 4 tabs, side by side or stacked; add (◫), remove (⊟ on a tab), flip (⇅) or
   close it; clicking into a pane makes it the active tab
-- Links that open new windows become tabs
+- Links that open new windows become tabs — except from pinned tabs and favorites, where they open
+  in a **peek**: a floating preview over the page (Esc closes, Ctrl/Cmd+Enter or "Open as tab" keeps it)
+- Per-space profiles: a space can keep its own cookies, logins and storage (space icon → "Separate
+  cookies and logins"); its profile folder is removed when the space is deleted
 - Right-click menus on tabs (split, duplicate, copy URL, reload, pin/favorite, back to pinned page,
   move to space, close), folders (rename, collapse, move, delete) and space buttons
 - Unpinned tabs idle for 12 h are archived; closing a tab archives it; closing a pinned tab unloads it

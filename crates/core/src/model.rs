@@ -62,6 +62,10 @@ pub struct Space {
     pub pinned: Vec<Node>,
     /// Unpinned "today" tabs, newest first; auto-archived when idle.
     pub today: Vec<Tab>,
+    /// Keep this space's cookies, logins and storage separate from the
+    /// other spaces (its own browser profile).
+    #[serde(default)]
+    pub own_profile: bool,
 }
 
 /// Where a tab lives inside the workspace.

@@ -38,11 +38,26 @@ struct Shell {
     shown: Vec<TabId>,
     live_browsers: usize,
     closing: bool,
+    /// Browser profiles of spaces that keep their own cookies and storage.
+    contexts: HashMap<SpaceId, RequestContext>,
+    /// The floating preview, if one is open.
+    peek: Option<Peek>,
+}
+
+/// A page previewed over the current tab (links opened from pinned tabs
+/// and favorites). It isn't part of the workspace until promoted to a tab.
+struct Peek {
+    view: BrowserView,
+    overlay: Option<OverlayController>,
+    url: String,
+    title: String,
 }
 
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     static PENDING_CLOSE: RefCell<Vec<BrowserView>> = const { RefCell::new(Vec::new()) };
+    /// Browsers to close whose view may already be gone (the peek's).
+    static PENDING_CLOSE_BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` against the shell state, then performs any queued browser closes.
@@ -52,8 +67,12 @@ fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
         guard.as_mut().map(f)
     });
     let pending: Vec<_> = PENDING_CLOSE.with(|p| p.borrow_mut().drain(..).collect());
-    for view in pending {
-        if let Some(host) = view.browser().and_then(|b| b.host()) {
+    let browsers = pending
+        .into_iter()
+        .filter_map(|v| v.browser())
+        .chain(PENDING_CLOSE_BROWSERS.with(|p| p.borrow_mut().drain(..).collect::<Vec<_>>()));
+    for browser in browsers {
+        if let Some(host) = browser.host() {
             host.close_browser(1);
         }
     }
@@ -114,8 +133,11 @@ pub fn start(url: Option<String>) {
             shown: Vec::new(),
             live_browsers: 0,
             closing: false,
+            contexts: HashMap::new(),
+            peek: None,
         })
     });
+    with(|s| s.remove_stale_profiles());
 
     let sidebar = browser_view_create(
         Some(&mut handlers::SidebarClient::new()),
@@ -161,6 +183,7 @@ pub fn on_window_close_requested() -> bool {
         if !s.closing {
             s.closing = true;
             s.save();
+            s.close_peek();
             let views: Vec<_> = s
                 .views
                 .drain()
@@ -174,8 +197,19 @@ pub fn on_window_close_requested() -> bool {
     .unwrap_or(true)
 }
 
-pub fn on_browser_created() {
-    with(|s| s.live_browsers += 1);
+/// A browser finished creating. `tab` is its tab (`None` for the sidebar
+/// and the peek); the active tab and a new peek get keyboard focus.
+pub fn on_browser_created(tab: Option<TabId>, is_peek: bool, browser: Option<Browser>) {
+    with(|s| {
+        s.live_browsers += 1;
+        // The peek isn't focused: keys sent to its overlay get lost on Linux,
+        // so focus stays on the page below, whose Escape closes the peek.
+        let _ = is_peek;
+        let wants_focus = tab.is_some() && tab == s.ws.active_tab && s.peek.is_none();
+        if wants_focus && let Some(host) = browser.and_then(|b| b.host()) {
+            host.set_focus(1);
+        }
+    });
 }
 
 pub fn on_browser_closed(tab: Option<TabId>) {
@@ -237,8 +271,59 @@ pub fn on_favicon(tab: TabId, url: Option<String>) {
 }
 
 /// A page asked for a popup or new window: open it as a tab instead.
-pub fn open_popup(url: &str) {
-    with(|s| s.open_url(url));
+/// A page asked for a popup or new window. Links from pinned tabs and
+/// favorites open in a peek; everything else becomes a regular tab.
+pub fn open_popup(from: Option<TabId>, url: &str) {
+    with(|s| {
+        let peek = from.is_some_and(|t| {
+            matches!(
+                s.ws.locate(t),
+                Some(TabSection::Pinned(_) | TabSection::Favorite)
+            )
+        });
+        if peek {
+            let profile = from.and_then(|t| s.ws.profile_space_of(t));
+            s.open_peek(url, profile);
+        } else {
+            s.open_url(url);
+        }
+    });
+}
+
+pub fn on_peek_change(url: Option<String>, title: Option<String>) {
+    with(|s| {
+        if let Some(peek) = &mut s.peek {
+            if let Some(url) = url {
+                peek.url = url;
+            }
+            if let Some(title) = title {
+                peek.title = title;
+            }
+            s.render();
+        }
+    });
+}
+
+pub fn close_peek() {
+    with(|s| s.close_peek());
+}
+
+/// Escape closes an open peek from anywhere; otherwise pages get the key.
+pub fn escape() -> bool {
+    with(|s| {
+        let open = s.peek.is_some();
+        s.close_peek();
+        open
+    })
+    .unwrap_or(false)
+}
+
+pub fn promote_peek() {
+    with(|s| s.promote_peek());
+}
+
+pub fn on_window_resized() {
+    with(|s| s.position_peek());
 }
 
 pub fn archive_tick() {
@@ -377,6 +462,13 @@ enum SidebarMsg {
     /// The sidebar selected text to copy (see `quaoar.copy`).
     CopySelection,
     SettingsGet,
+    Peek {
+        action: String,
+    },
+    SpaceProfile {
+        id: u64,
+        own: bool,
+    },
     SettingsSave {
         settings: quaoar_core::Settings,
     },
@@ -544,6 +636,11 @@ impl Shell {
                 }
                 return;
             }
+            SidebarMsg::Peek { action } => match action.as_str() {
+                "promote" => self.promote_peek(),
+                _ => self.close_peek(),
+            },
+            SidebarMsg::SpaceProfile { id, own } => self.set_space_profile(SpaceId(id), own),
             SidebarMsg::SettingsGet => {
                 self.send_settings();
                 return;
@@ -823,12 +920,13 @@ impl Shell {
         let Ok(url) = self.ws.tab(id).map(|t| t.url.clone()) else {
             return;
         };
+        let mut context = self.context_for(self.ws.profile_space_of(id));
         let view = browser_view_create(
             Some(&mut handlers::TabClient::new(id)),
             Some(&CefString::from(url.as_str())),
             Some(&BrowserSettings::default()),
             None,
-            None,
+            context.as_mut(),
             Some(&mut handlers::TabViewDelegate::new()),
         );
         if let Some(view) = view {
@@ -863,8 +961,23 @@ impl Shell {
             }
         }
         content.layout();
-        if let Some(view) = self.ws.active_tab.and_then(|id| self.views.get(&id)) {
-            view.request_focus();
+        self.focus_active();
+    }
+
+    /// Gives keyboard focus to the active tab's page. Goes through the
+    /// browser host rather than `View::request_focus`: the latter is queued,
+    /// and Chromium crashes if the view is detached before it runs (as when
+    /// switching tabs right after). A tab whose browser doesn't exist yet is
+    /// focused once it's created (see `on_browser_created`).
+    fn focus_active(&self) {
+        if let Some(host) = self
+            .ws
+            .active_tab
+            .and_then(|id| self.views.get(&id))
+            .and_then(|v| v.browser())
+            .and_then(|b| b.host())
+        {
+            host.set_focus(1);
         }
     }
 
@@ -933,6 +1046,148 @@ impl Shell {
         if let Some(active) = self.ws.active_tab {
             self.show(active);
         }
+    }
+
+    /// The browser profile for a space with its own profile; `None` means the
+    /// shared default profile.
+    fn context_for(&mut self, space: Option<SpaceId>) -> Option<RequestContext> {
+        let space = space?;
+        if let Some(context) = self.contexts.get(&space) {
+            return Some(context.clone());
+        }
+        let path = profile_dir(space);
+        let settings = RequestContextSettings {
+            cache_path: CefString::from(path.to_string_lossy().as_ref()),
+            persist_session_cookies: 1,
+            ..Default::default()
+        };
+        let context = request_context_create_context(Some(&settings), None)?;
+        self.contexts.insert(space, context.clone());
+        Some(context)
+    }
+
+    /// Deletes profile folders of spaces that were deleted or went back to
+    /// the shared profile, so their cookies don't linger on disk.
+    fn remove_stale_profiles(&self) {
+        let Ok(entries) = std::fs::read_dir(data_dir().join("profiles")) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let keep = self
+                .ws
+                .spaces
+                .iter()
+                .any(|s| s.own_profile && entry.path() == profile_dir(s.id));
+            if !keep {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    /// Switches a space between its own and the shared profile, reloading
+    /// its open tabs in the new one.
+    fn set_space_profile(&mut self, space: SpaceId, own: bool) {
+        if !matches!(self.ws.set_space_profile(space, own), Ok(true)) {
+            return;
+        }
+        self.contexts.remove(&space);
+        let in_space: Vec<TabId> = self
+            .views
+            .keys()
+            .copied()
+            .filter(|&t| {
+                matches!(self.ws.locate(t), Some(TabSection::Pinned(s) | TabSection::Today(s)) if s == space)
+            })
+            .collect();
+        let reshow = in_space.iter().any(|t| self.shown.contains(t));
+        for id in in_space {
+            self.unload(id);
+        }
+        if reshow && let Some(active) = self.ws.active_tab {
+            self.show(active);
+        }
+    }
+
+    fn open_peek(&mut self, url: &str, profile: Option<SpaceId>) {
+        if let Some(peek) = &self.peek {
+            if let Some(frame) = peek.view.browser().and_then(|b| b.main_frame()) {
+                frame.load_url(Some(&CefString::from(url)));
+            }
+            return;
+        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let mut context = self.context_for(profile);
+        let Some(view) = browser_view_create(
+            Some(&mut handlers::PeekClient::new()),
+            Some(&CefString::from(url)),
+            Some(&BrowserSettings::default()),
+            None,
+            context.as_mut(),
+            Some(&mut handlers::TabViewDelegate::new()),
+        ) else {
+            return;
+        };
+        let overlay = window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1);
+        self.peek = Some(Peek {
+            view: view.clone(),
+            overlay,
+            url: url.into(),
+            title: String::new(),
+        });
+        self.position_peek();
+        if let Some(overlay) = self.peek.as_ref().and_then(|p| p.overlay.as_ref()) {
+            overlay.set_visible(1);
+        }
+        // Keep keyboard input on the main window (the overlay can take X input
+        // focus on Linux, where its keys then go nowhere): the page below
+        // handles Escape / Ctrl+Enter for the peek.
+        window.activate();
+        self.focus_active();
+        self.render();
+    }
+
+    /// Centres the peek over the content area, leaving a margin so the page
+    /// underneath stays visible.
+    fn position_peek(&self) {
+        let (Some(peek), Some(content)) = (&self.peek, &self.content) else {
+            return;
+        };
+        let Some(overlay) = &peek.overlay else { return };
+        let r = content.bounds();
+        let (dx, dy) = (r.width / 12, r.height / 14);
+        overlay.set_bounds(Some(&Rect {
+            x: r.x + dx,
+            y: r.y + dy,
+            width: (r.width - 2 * dx).max(100),
+            height: (r.height - 2 * dy).max(100),
+        }));
+    }
+
+    fn close_peek(&mut self) {
+        let Some(peek) = self.peek.take() else { return };
+        // Take the browser before the overlay goes: destroying it destroys
+        // the view, and the view must not be used afterwards.
+        let browser = peek.view.browser();
+        drop(peek.view);
+        if let Some(overlay) = &peek.overlay {
+            overlay.set_visible(0);
+            overlay.destroy();
+        }
+        if let Some(browser) = browser {
+            PENDING_CLOSE_BROWSERS.with(|p| p.borrow_mut().push(browser));
+        }
+        self.focus_active();
+        self.render();
+    }
+
+    fn promote_peek(&mut self) {
+        let Some(url) = self.peek.as_ref().map(|p| p.url.clone()) else {
+            return;
+        };
+        self.close_peek();
+        self.open_url(&url);
     }
 
     /// Puts the sidebar and the content panel into the window, sidebar on
@@ -1073,13 +1328,20 @@ impl Shell {
                 "id": s.id.0, "name": s.name, "icon": s.icon, "color": s.color,
                 "active": s.id == ws.active_space,
             })).collect::<Vec<_>>(),
-            "space": { "id": space.id.0, "name": space.name, "icon": space.icon, "color": space.color },
+            "space": {
+                "id": space.id.0, "name": space.name, "icon": space.icon, "color": space.color,
+                "own_profile": space.own_profile,
+            },
             "max_name": quaoar_core::MAX_NAME_CHARS,
             "max_icon": quaoar_core::MAX_ICON_CHARS,
             "favorites": ws.favorites.iter().map(tab).collect::<Vec<_>>(),
             "pinned": space.pinned.iter().map(|n| node(n, &tab)).collect::<Vec<_>>(),
             "today": space.today.iter().map(tab).collect::<Vec<_>>(),
             "archived": ws.archive.len(),
+            "peek": self.peek.as_ref().map(|p| json!({
+                "title": if p.title.is_empty() { &p.url } else { &p.title },
+                "url": p.url,
+            })),
             "split": ws.active_tab.and_then(|id| ws.split_containing(id)).map(|s| json!({
                 "count": s.tabs.len(),
                 "vertical": s.orientation == SplitOrientation::Vertical,
@@ -1094,6 +1356,12 @@ impl Shell {
             eprintln!("quaoar: could not save session: {e}");
         }
     }
+}
+
+fn profile_dir(space: SpaceId) -> PathBuf {
+    data_dir()
+        .join("profiles")
+        .join(format!("space-{}", space.0))
 }
 
 fn first_pinned(nodes: &[Node]) -> Option<TabId> {

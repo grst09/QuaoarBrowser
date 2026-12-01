@@ -23,17 +23,27 @@ const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
 const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
 const EVENTFLAG_COMMAND_DOWN: u32 = 1 << 7;
 
+/// Cmd on macOS, Ctrl elsewhere.
+fn primary_flag() -> u32 {
+    if cfg!(target_os = "macos") {
+        EVENTFLAG_COMMAND_DOWN
+    } else {
+        EVENTFLAG_CONTROL_DOWN
+    }
+}
+
 fn handle_shortcut(event: Option<&KeyEvent>) -> i32 {
     let Some(event) = event else { return 0 };
     if event.type_ != KeyEventType::RAWKEYDOWN {
         return 0;
     }
-    let primary_flag = if cfg!(target_os = "macos") {
-        EVENTFLAG_COMMAND_DOWN
-    } else {
-        EVENTFLAG_CONTROL_DOWN
-    };
-    let primary = event.modifiers & primary_flag != 0;
+    let primary = event.modifiers & primary_flag() != 0;
+    const VK_ESCAPE: i32 = 0x1B;
+    if event.windows_key_code == VK_ESCAPE
+        && event.modifiers & (primary_flag() | EVENTFLAG_ALT_DOWN) == 0
+    {
+        return shell::escape() as i32;
+    }
     let shift = event.modifiers & EVENTFLAG_SHIFT_DOWN != 0;
     let alt = event.modifiers & EVENTFLAG_ALT_DOWN != 0;
     shell::shortcut(event.windows_key_code, primary, shift, alt) as i32
@@ -69,6 +79,10 @@ wrap_window_delegate! {
 
         fn window_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::ALLOY
+        }
+
+        fn on_window_bounds_changed(&self, _window: Option<&mut Window>, _new_bounds: Option<&Rect>) {
+            shell::on_window_resized();
         }
     }
 }
@@ -129,7 +143,7 @@ wrap_client! {
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(CountingLifeSpanHandler::new(None))
+            Some(CountingLifeSpanHandler::new(None, false))
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
@@ -175,7 +189,7 @@ wrap_client! {
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(CountingLifeSpanHandler::new(Some(self.tab)))
+            Some(CountingLifeSpanHandler::new(Some(self.tab), false))
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
@@ -239,6 +253,7 @@ wrap_display_handler! {
 wrap_life_span_handler! {
     struct CountingLifeSpanHandler {
         tab: Option<TabId>,
+        is_peek: bool,
     }
 
     impl LifeSpanHandler {
@@ -260,13 +275,13 @@ wrap_life_span_handler! {
         ) -> ::std::os::raw::c_int {
             // Popups and target=_blank links become regular tabs.
             if let Some(url) = target_url.map(CefString::to_string).filter(|u| !u.is_empty()) {
-                shell::open_popup(&url);
+                shell::open_popup(self.tab, &url);
             }
             1
         }
 
-        fn on_after_created(&self, _browser: Option<&mut Browser>) {
-            shell::on_browser_created();
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            shell::on_browser_created(self.tab, self.is_peek, browser.cloned());
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
@@ -287,6 +302,76 @@ wrap_keyboard_handler! {
             _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             handle_shortcut(event)
+        }
+    }
+}
+
+// -------------------------------------------------------------------- peek
+
+wrap_client! {
+    pub struct PeekClient;
+
+    impl Client {
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(PeekDisplayHandler::new())
+        }
+
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(CountingLifeSpanHandler::new(None, true))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(PeekKeyboardHandler::new())
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct PeekDisplayHandler;
+
+    impl DisplayHandler {
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                shell::on_peek_change(url.map(CefString::to_string), None);
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            shell::on_peek_change(None, title.map(CefString::to_string));
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct PeekKeyboardHandler;
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: OsEvent,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            const VK_RETURN: i32 = 0x0D;
+            const VK_ESCAPE: i32 = 0x1B;
+            let Some(e) = event else { return 0 };
+            if e.type_ != KeyEventType::RAWKEYDOWN {
+                return 0;
+            }
+            let primary = e.modifiers & primary_flag() != 0;
+            match (primary, e.windows_key_code) {
+                (false, VK_ESCAPE) => shell::close_peek(),
+                (true, k) if k == 'W' as i32 => shell::close_peek(),
+                (true, VK_RETURN) => shell::promote_peek(),
+                _ => return handle_shortcut(event),
+            }
+            1
         }
     }
 }

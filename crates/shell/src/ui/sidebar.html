@@ -156,6 +156,17 @@
   .ap-foot { display: flex; justify-content: flex-end; padding: 8px 10px; border-top: 1px solid var(--line); }
   .ap-foot button { padding: 5px 10px; background: rgba(255, 255, 255, 0.08); }
 
+  /* peek banner */
+  #peek-bar { display: none; margin: 0 10px 8px; padding: 8px 10px; border-radius: 10px; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--line); }
+  #peek-bar.open { display: block; }
+  #peek-bar .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+  #peek-bar .t b { color: var(--fg-dim); font-weight: 600; }
+  #peek-bar .row2 { display: flex; gap: 6px; }
+  #peek-bar button { flex: 1; padding: 4px 6px; font-size: 12px; background: rgba(255, 255, 255, 0.1); }
+  .pop-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; margin: 2px 2px 12px; cursor: pointer; }
+  .pop-check input { margin-top: 2px; }
+  .pop-check small { display: block; color: var(--fg-dim); font-size: 11px; margin-top: 2px; }
+
   /* context menu and toast */
   #menu {
     position: fixed; z-index: 50; display: none; min-width: 190px; max-width: 240px; padding: 4px;
@@ -218,6 +229,10 @@
     <input id="q" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
     <div id="results"></div>
     <div id="fav-pad" data-zone="favorites">Drop here to add to favorites</div>
+  </div>
+  <div id="peek-bar">
+    <div class="t"><b>PEEK</b> · <span id="peek-title"></span></div>
+    <div class="row2"><button id="peek-open" title="Ctrl+Enter">Open as tab</button><button id="peek-close" title="Esc">Close</button></div>
   </div>
   <div class="scroll">
     <div class="space-head"><span class="glyph" id="space-icon" title="Change icon and colour"></span><span class="title" id="space-name" title="Double-click to rename"></span><button class="edit" id="space-rename" title="Rename space">✎</button></div>
@@ -687,6 +702,15 @@
       });
       p.append(sw, hexRow);
 
+      const prof = el("label", "pop-check");
+      const profIn = el("input");
+      profIn.type = "checkbox";
+      const profTxt = el("span", null, "Separate cookies and logins");
+      profTxt.append(el("small", null, "This space gets its own browser profile. Its open tabs reload."));
+      prof.append(profIn, profTxt);
+      profIn.onchange = () => send({ cmd: "space_profile", id, own: profIn.checked });
+      p.append(prof);
+
       const del = el("button", "danger", "Delete space");
       const actions = el("div", "pop-actions");
       actions.append(del);
@@ -708,6 +732,7 @@
         iconBtns.forEach((b) => b.classList.toggle("on", b.textContent === s.icon));
         colorBtns.forEach((b) => b.classList.toggle("on", b.title === s.color));
         if (document.activeElement !== hexIn) hexIn.value = s.color;
+        profIn.checked = !!(model.space.id === id && model.space.own_profile);
         const only = model.spaces.length < 2;
         del.disabled = only;
         del.title = only ? "You need at least one space" : "";
@@ -979,6 +1004,9 @@
   $("settings-btn").onclick = () => (sp.classList.contains("open") ? closeSettings() : openSettings());
   sp.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeSettings(); } });
 
+  $("peek-open").onclick = () => send({ cmd: "peek", action: "promote" });
+  $("peek-close").onclick = () => send({ cmd: "peek", action: "close" });
+
   $("space-icon").onclick = spaceSettings;
   $("space-rename").onclick = editSpace;
   $("space-name").ondblclick = editSpace;
@@ -1010,7 +1038,10 @@
         return b;
       }));
       $("archived").textContent = m.archived ? `${m.archived} archived` : "";
+      $("archived").hidden = !m.archived;
       if (popover.refresh) popover.refresh();
+      $("peek-bar").classList.toggle("open", !!m.peek);
+      if (m.peek) { $("peek-title").textContent = m.peek.title; $("peek-bar").title = m.peek.url; }
       const sp = m.split;
       $("split-dir").hidden = $("split-close").hidden = !sp;
       if (sp) $("split-dir").textContent = sp.vertical ? "⇆" : "⇅";

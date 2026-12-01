@@ -62,7 +62,8 @@ Shell features (planned):
 5. ~~**Auto-archive + archive view**~~ — done: auto-archive, archive panel, restore via panel or
    command bar.
 6. ~~**Split view**~~ — done: up to 4 tabs, side by side or stacked. Still to do: drag to resize panes.
-7. **Peek window, profiles per space.**
+7. ~~**Peek window, profiles per space**~~ — done. Peek keyboard input needs a window manager
+   on Linux (every desktop has one; bare X servers used for testing don't).
 8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),
    AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.
 

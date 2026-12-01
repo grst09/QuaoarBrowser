@@ -156,6 +156,7 @@ impl Workspace {
             color: color.into(),
             pinned: Vec::new(),
             today: Vec::new(),
+            own_profile: false,
         });
         id
     }
@@ -240,6 +241,28 @@ impl Workspace {
         space.icon = icon.to_string();
         space.color = color.to_ascii_lowercase();
         Ok(())
+    }
+
+    /// Gives a space its own browser profile (cookies, logins, storage) or
+    /// puts it back on the shared one. Returns whether anything changed.
+    pub fn set_space_profile(&mut self, id: SpaceId, own: bool) -> Result<bool> {
+        let space = self.space_mut(id)?;
+        let changed = space.own_profile != own;
+        space.own_profile = own;
+        Ok(changed)
+    }
+
+    /// The space a tab belongs to for profile purposes. Favorites are shared
+    /// by all spaces, so they have none and use the shared profile.
+    pub fn profile_space_of(&self, tab: TabId) -> Option<SpaceId> {
+        match self.locate(tab)? {
+            TabSection::Pinned(s) | TabSection::Today(s) => self
+                .space(s)
+                .ok()
+                .filter(|sp| sp.own_profile)
+                .map(|sp| sp.id),
+            TabSection::Favorite => None,
+        }
     }
 
     fn archive_all(&mut self, tabs: Vec<Tab>, space: SpaceId, now: Timestamp) -> Vec<TabId> {
@@ -1319,6 +1342,34 @@ mod tests {
         assert_eq!(s.archive_after_secs, Some(3600));
         assert_eq!(s.search_url, Settings::default().search_url);
         assert!(!s.sidebar_right);
+    }
+
+    #[test]
+    fn spaces_can_have_their_own_profile() {
+        let mut ws = Workspace::new();
+        let home = ws.active_space;
+        let work = ws.add_space("Work", "💼", "#0090ff");
+        let a = ws.open_tab("https://a.example", 0);
+        let fav = ws.open_tab("https://fav.example", 0);
+        ws.add_favorite(fav).unwrap();
+        assert_eq!(ws.profile_space_of(a), None, "shared profile by default");
+
+        assert!(ws.set_space_profile(home, true).unwrap());
+        assert!(!ws.set_space_profile(home, true).unwrap(), "no change");
+        assert_eq!(ws.profile_space_of(a), Some(home));
+        assert_eq!(ws.profile_space_of(fav), None, "favorites stay shared");
+        ws.move_tab_to_space(a, work).unwrap();
+        assert_eq!(ws.profile_space_of(a), None, "follows the tab's space");
+        assert_eq!(
+            ws.set_space_profile(SpaceId(99), true),
+            Err(Error::NoSuchSpace(SpaceId(99)))
+        );
+
+        // Older session files without the field load as shared.
+        let json =
+            r##"{"id":7,"name":"Old","icon":"🏠","color":"#000000","pinned":[],"today":[]}"##;
+        let space: crate::Space = serde_json::from_str(json).unwrap();
+        assert!(!space.own_profile);
     }
 
     #[test]
