@@ -88,6 +88,38 @@
   }
   .space-head .rename-input { font-size: 14px; font-weight: 600; }
 
+  .space-head .glyph { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 7px; cursor: pointer; }
+  .space-head .glyph:hover { background: var(--hover); }
+
+  /* popovers: space settings, confirmations */
+  #popover {
+    position: fixed; z-index: 40; display: none; left: 8px; right: 8px;
+    padding: 10px; border-radius: 10px; background: #17151f; border: 1px solid var(--line);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+  }
+  #popover.open { display: block; }
+  #popover h4 { margin: 2px 2px 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--fg-dim); }
+  .icon-grid, .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; margin-bottom: 6px; }
+  .icon-grid button, .swatches button { min-width: 0; padding: 0; }
+  .icon-grid button { height: 26px; font-size: 15px; }
+  .icon-grid button.on, .swatches button.on { box-shadow: 0 0 0 2px #fff inset; }
+  .swatches { grid-template-columns: repeat(6, 1fr); }
+  .swatches button { height: 22px; border-radius: 6px; }
+  .pop-row { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .pop-row label { font-size: 11px; color: var(--fg-dim); width: 44px; }
+  .pop-input {
+    flex: 1; min-width: 0; height: 26px; padding: 0 8px; font: inherit; color: var(--fg);
+    background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 6px; outline: none;
+  }
+  .pop-input:focus { border-color: rgba(255, 255, 255, 0.5); }
+  .pop-input.bad { border-color: #e5484d; }
+  .pop-text { margin: 2px 2px 10px; font-size: 12px; line-height: 1.4; }
+  .pop-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .pop-actions button { padding: 5px 10px; background: rgba(255, 255, 255, 0.08); }
+  .danger { color: #ff9592; }
+  button.danger.armed { background: #e5484d; color: #fff; }
+  button:disabled { opacity: 0.4; cursor: default; background: none; }
+
   /* drag and drop */
   .favorites.empty { display: none; }
   /* Empty drop zones keep their size so nothing shifts when a drag starts. */
@@ -134,7 +166,7 @@
     <div id="fav-pad" data-zone="favorites">Drop here to add to favorites</div>
   </div>
   <div class="scroll">
-    <div class="space-head"><span class="glyph" id="space-icon"></span><span class="title" id="space-name" title="Double-click to rename"></span><button class="edit" id="space-rename" title="Rename space">✎</button></div>
+    <div class="space-head"><span class="glyph" id="space-icon" title="Change icon and colour"></span><span class="title" id="space-name" title="Double-click to rename"></span><button class="edit" id="space-rename" title="Rename space">✎</button></div>
     <div class="favorites" id="favorites" data-zone="favorites"></div>
     <div class="label"><span>PINNED</span><button id="new-folder" title="New folder">+ Folder</button></div>
     <div id="pinned" data-zone="pinned"></div>
@@ -148,6 +180,7 @@
     <button class="archived" id="archived" title="Search archived tabs in the command bar"></button>
   </div>
 <div id="drop-line"></div>
+<div id="popover"></div>
 <div id="ghost"></div>
 <script>
 (() => {
@@ -208,7 +241,10 @@
     const rename = el("button", null, "✎");
     rename.title = "Rename folder";
     rename.onclick = (e) => { e.stopPropagation(); editFolder(node.id); };
-    acts.append(rename);
+    const del = el("button", null, "×");
+    del.title = "Delete folder";
+    del.onclick = (e) => { e.stopPropagation(); deleteFolder(node, head); };
+    acts.append(rename, del);
     head.append(el("div", "icon", node.collapsed ? "▸" : "▾"), name, acts);
     head.onclick = () => send({ cmd: "toggle_folder", id: node.id });
     head.dataset.collapsed = node.collapsed ? "1" : "";
@@ -457,6 +493,137 @@
     editInline($("space-name"), (name) => send({ cmd: "rename_space", id, name }));
   }
 
+  // ---- popovers
+  const popover = $("popover");
+  function openPopover(anchor, build) {
+    closePopover();
+    popover.replaceChildren();
+    build(popover);
+    popover.classList.add("open");
+    const r = anchor.getBoundingClientRect();
+    const h = popover.offsetHeight;
+    // Below the anchor if it fits, otherwise above it.
+    popover.style.top = (r.bottom + 6 + h < innerHeight ? r.bottom + 6 : Math.max(6, r.top - h - 6)) + "px";
+  }
+  function closePopover() {
+    popover.classList.remove("open");
+    popover.refresh = null;
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (popover.classList.contains("open") && !popover.contains(e.target)) closePopover();
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopover(); });
+
+  function confirmBox(anchor, text, okLabel, onOk) {
+    openPopover(anchor, (p) => {
+      const ok = el("button", "danger", okLabel), cancel = el("button", null, "Cancel");
+      ok.onclick = () => { closePopover(); onOk(); };
+      cancel.onclick = closePopover;
+      const actions = el("div", "pop-actions");
+      actions.append(cancel, ok);
+      p.append(el("div", "pop-text", text), actions);
+    });
+    // Focus once the popover is visible, so Enter confirms.
+    popover.querySelector("button.danger").focus();
+  }
+
+  const countTabs = (nodes) => nodes.reduce((n, x) => n + (x.type === "folder" ? countTabs(x.children) : 1), 0);
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  function deleteFolder(node, head) {
+    const n = countTabs(node.children);
+    const go = () => send({ cmd: "delete_folder", id: node.id });
+    if (!n) return go();
+    confirmBox(head, `Delete “${node.name}”? Its ${plural(n, "tab")} will move to the archive.`, "Delete", go);
+  }
+
+  const ICONS = ["🏠", "💼", "🚀", "🪐", "🌙", "🌿", "🔥", "⭐", "🎨", "📚", "🎮", "🎵",
+    "🧪", "🛒", "💡", "🧭", "🐙", "🌊", "🍀", "💬", "📷", "🧘", "⚽", "🍿"];
+  const COLORS = ["#6e56cf", "#5b5bd6", "#0090ff", "#12a594", "#30a46c", "#8db600",
+    "#ffb224", "#f76b15", "#e5484d", "#d6409f", "#8e4ec6", "#697177"];
+
+  function spaceSettings() {
+    if (!model) return;
+    const id = model.space.id;
+    openPopover($("space-icon"), (p) => {
+      const style = (icon, color) => send({ cmd: "space_style", id, icon, color });
+      const cur = () => model.spaces.find((s) => s.id === id) || model.space;
+
+      p.append(el("h4", null, "ICON"));
+      const grid = el("div", "icon-grid");
+      const iconBtns = ICONS.map((ic) => {
+        const b = el("button", null, ic);
+        b.onclick = () => style(ic, cur().color);
+        grid.append(b);
+        return b;
+      });
+      const iconIn = el("input", "pop-input");
+      iconIn.placeholder = "Or type any emoji";
+      const iconRow = el("div", "pop-row");
+      iconRow.append(el("label", null, "Custom"), iconIn);
+      iconIn.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        const v = iconIn.value.trim();
+        const ok = v && Array.from(v).length <= (model.max_icon || 8);
+        iconIn.classList.toggle("bad", !ok);
+        if (ok) { style(v, cur().color); iconIn.value = ""; }
+      });
+      p.append(grid, iconRow, el("h4", null, "COLOUR"));
+
+      const sw = el("div", "swatches");
+      const colorBtns = COLORS.map((c) => {
+        const b = el("button");
+        b.style.background = c;
+        b.title = c;
+        b.onclick = () => style(cur().icon, c);
+        sw.append(b);
+        return b;
+      });
+      const hexIn = el("input", "pop-input");
+      hexIn.placeholder = "#rrggbb";
+      hexIn.maxLength = 7;
+      const hexRow = el("div", "pop-row");
+      hexRow.append(el("label", null, "Hex"), hexIn);
+      hexIn.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        let v = hexIn.value.trim();
+        if (!v.startsWith("#")) v = "#" + v;
+        const ok = /^#[0-9a-f]{6}$/i.test(v);
+        hexIn.classList.toggle("bad", !ok);
+        if (ok) style(cur().icon, v.toLowerCase());
+      });
+      p.append(sw, hexRow);
+
+      const del = el("button", "danger", "Delete space");
+      const actions = el("div", "pop-actions");
+      actions.append(del);
+      p.append(actions);
+      // Two clicks to delete: the first arms the button and says what happens.
+      del.onclick = () => {
+        if (!del.classList.contains("armed")) {
+          const n = countTabs(model.pinned) + model.today.length;
+          del.classList.add("armed");
+          del.textContent = n ? `Delete, archiving ${plural(n, "tab")}` : "Click again to delete";
+          return;
+        }
+        closePopover();
+        send({ cmd: "delete_space", id });
+      };
+
+      popover.refresh = () => {
+        const s = cur();
+        iconBtns.forEach((b) => b.classList.toggle("on", b.textContent === s.icon));
+        colorBtns.forEach((b) => b.classList.toggle("on", b.title === s.color));
+        if (document.activeElement !== hexIn) hexIn.value = s.color;
+        const only = model.spaces.length < 2;
+        del.disabled = only;
+        del.title = only ? "You need at least one space" : "";
+      };
+      popover.refresh();
+    });
+  }
+
+  $("space-icon").onclick = spaceSettings;
   $("space-rename").onclick = editSpace;
   $("space-name").ondblclick = editSpace;
 
@@ -487,6 +654,7 @@
         return b;
       }));
       $("archived").textContent = m.archived ? `${m.archived} archived` : "";
+      if (popover.refresh) popover.refresh();
     },
     results(list) { items = list; sel = 0; showResults(); },
     focusCommand() { q.focus(); q.select(); },

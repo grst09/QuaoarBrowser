@@ -57,7 +57,7 @@ Shell features (planned):
 1. ~~**Shell skeleton**~~ — done: CEF process setup, Views window, `--url`.
 2. ~~**Sidebar + tabs**~~ — done: open/close/switch tabs backed by `Workspace`, session restore.
 3. ~~**Spaces, pinning, folders, favorites**~~ — done, including sidebar drag and drop and
-   renaming. Still to do: deleting folders/spaces from the UI, choosing a space's icon and colour.
+   renaming, deleting (tabs go to the archive) and a space icon/colour picker.
 4. ~~**Command bar**~~ — done.
 5. **Auto-archive + archive view** — auto-archive and restoring via the command bar done; a
    dedicated archive list is still to do.

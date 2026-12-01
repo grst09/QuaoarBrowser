@@ -18,6 +18,10 @@ pub enum Error {
     InvalidMove,
     #[error("names cannot be empty")]
     EmptyName,
+    #[error("a space icon must be 1 to {MAX_ICON_CHARS} characters")]
+    InvalidIcon,
+    #[error("colours must look like #rrggbb")]
+    InvalidColor,
     #[error("no archived tab at index {0}")]
     NoSuchArchived(usize),
 }
@@ -143,8 +147,10 @@ impl Workspace {
         Ok(())
     }
 
-    /// Removes a space, archiving its unpinned tabs. Pinned tabs are dropped.
-    pub fn remove_space(&mut self, id: SpaceId, now: Timestamp) -> Result<()> {
+    /// Removes a space. All of its tabs, pinned ones included, go to the
+    /// archive so they can be restored. Returns the removed tabs' ids so the
+    /// shell can drop their web views.
+    pub fn remove_space(&mut self, id: SpaceId, now: Timestamp) -> Result<Vec<TabId>> {
         if self.spaces.len() == 1 {
             return Err(Error::LastSpace);
         }
@@ -154,19 +160,44 @@ impl Workspace {
             .position(|s| s.id == id)
             .ok_or(Error::NoSuchSpace(id))?;
         let space = self.spaces.remove(idx);
-        let mut gone = Vec::new();
-        collect_tab_ids(&space.pinned, &mut gone);
-        for tab in space.today {
-            gone.push(tab.id);
-            self.push_archive(&tab, space.id, now);
-        }
-        for tab in gone {
-            self.forget(tab);
-        }
+        let mut tabs = drain_tabs(space.pinned);
+        tabs.extend(space.today);
+        let gone = self.archive_all(tabs, space.id, now);
         if self.active_space == id {
             self.active_space = self.spaces[0].id;
         }
+        Ok(gone)
+    }
+
+    /// Changes a space's icon (a short glyph, usually one emoji) and colour
+    /// (`#rrggbb`). Both are validated before either is applied.
+    pub fn set_space_style(&mut self, id: SpaceId, icon: &str, color: &str) -> Result<()> {
+        let icon = icon.trim();
+        if icon.is_empty() || icon.chars().count() > MAX_ICON_CHARS {
+            return Err(Error::InvalidIcon);
+        }
+        let valid_color = color.len() == 7
+            && color.starts_with('#')
+            && color[1..].chars().all(|c| c.is_ascii_hexdigit());
+        if !valid_color {
+            return Err(Error::InvalidColor);
+        }
+        let space = self.space_mut(id)?;
+        space.icon = icon.to_string();
+        space.color = color.to_ascii_lowercase();
         Ok(())
+    }
+
+    fn archive_all(&mut self, tabs: Vec<Tab>, space: SpaceId, now: Timestamp) -> Vec<TabId> {
+        // Oldest first, so the archive (newest first) keeps the sidebar order.
+        tabs.iter()
+            .rev()
+            .for_each(|t| self.push_archive(t, space, now));
+        let ids: Vec<TabId> = tabs.iter().map(|t| t.id).collect();
+        for &id in &ids {
+            self.forget(id);
+        }
+        ids
     }
 
     // ------------------------------------------------------------------ tabs
@@ -414,6 +445,19 @@ impl Workspace {
         Err(Error::NoSuchFolder(folder))
     }
 
+    /// Deletes a folder and any folders inside it. Its tabs go to the archive
+    /// so they can be restored; their ids are returned so the shell can drop
+    /// their web views.
+    pub fn delete_folder(&mut self, folder: FolderId, now: Timestamp) -> Result<Vec<TabId>> {
+        for i in 0..self.spaces.len() {
+            if let Some(f) = take_folder(&mut self.spaces[i].pinned, folder) {
+                let space = self.spaces[i].id;
+                return Ok(self.archive_all(drain_tabs(f.children), space, now));
+            }
+        }
+        Err(Error::NoSuchFolder(folder))
+    }
+
     pub fn toggle_folder(&mut self, folder: FolderId) -> Result<bool> {
         for space in &mut self.spaces {
             if let Some(f) = find_folder_mut(&mut space.pinned, folder) {
@@ -558,6 +602,38 @@ fn collect_tabs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Tab>) {
             Node::Folder(f) => collect_tabs(&f.children, out),
         }
     }
+}
+
+/// Longest space icon, in characters (enough for emoji with modifiers).
+pub const MAX_ICON_CHARS: usize = 8;
+
+/// Removes a folder from a pinned tree and returns it.
+fn take_folder(nodes: &mut Vec<Node>, id: FolderId) -> Option<Folder> {
+    if let Some(i) = nodes
+        .iter()
+        .position(|n| matches!(n, Node::Folder(f) if f.id == id))
+    {
+        let Node::Folder(f) = nodes.remove(i) else {
+            unreachable!()
+        };
+        return Some(f);
+    }
+    nodes.iter_mut().find_map(|n| match n {
+        Node::Folder(f) => take_folder(&mut f.children, id),
+        Node::Tab(_) => None,
+    })
+}
+
+/// All tabs in a pinned tree, in sidebar order.
+fn drain_tabs(nodes: Vec<Node>) -> Vec<Tab> {
+    let mut out = Vec::new();
+    for n in nodes {
+        match n {
+            Node::Tab(t) => out.push(t),
+            Node::Folder(f) => out.extend(drain_tabs(f.children)),
+        }
+    }
+    out
 }
 
 /// Longest space or folder name, in characters.
@@ -794,15 +870,21 @@ mod tests {
     }
 
     #[test]
-    fn remove_space_archives_today_tabs_and_rejects_last_space() {
+    fn remove_space_archives_all_its_tabs_and_rejects_last_space() {
         let mut ws = Workspace::new();
         let personal = ws.active_space;
         let work = ws.add_space("Work", "💼", "#0090ff");
         ws.switch_space(work).unwrap();
-        ws.open_tab("https://w.example", 0);
-        ws.remove_space(work, 5).unwrap();
+        let today = ws.open_tab("https://w.example", 0);
+        let pinned = ws.open_tab("https://pinned.example", 0);
+        ws.pin_tab(pinned).unwrap();
+        let gone = ws.remove_space(work, 5).unwrap();
+        assert_eq!(gone, vec![pinned, today]);
         assert_eq!(ws.active_space, personal);
-        assert_eq!(ws.archive.len(), 1);
+        // Pinned tabs are archived too, and the archive keeps sidebar order.
+        let urls: Vec<_> = ws.archive.iter().map(|a| a.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://pinned.example", "https://w.example"]);
+        assert!(ws.active_tab.is_none());
         assert_eq!(ws.remove_space(personal, 6), Err(Error::LastSpace));
     }
 
@@ -872,6 +954,76 @@ mod tests {
         assert_eq!(
             ws.rename_folder(FolderId(999), "x"),
             Err(Error::NoSuchFolder(FolderId(999)))
+        );
+    }
+
+    #[test]
+    fn delete_folder_archives_everything_inside() {
+        let mut ws = Workspace::new();
+        let space = ws.active_space;
+        let outer = ws.create_folder(space, "Outer", None).unwrap();
+        let inner = ws.create_folder(space, "Inner", Some(outer)).unwrap();
+        let keep = ws.create_folder(space, "Keep", None).unwrap();
+        let a = ws.open_tab("https://a.example", 0);
+        let b = ws.open_tab("https://b.example", 0);
+        let c = ws.open_tab("https://c.example", 0);
+        ws.move_tab_to_folder(a, outer).unwrap();
+        ws.move_tab_to_folder(b, inner).unwrap();
+        ws.move_tab_to_folder(c, keep).unwrap();
+        let d = ws.open_tab("https://d.example", 0);
+        ws.create_split(&[a, d], SplitOrientation::Horizontal)
+            .unwrap();
+        ws.activate_tab(b, 1).unwrap();
+
+        let gone = ws.delete_folder(outer, 9).unwrap();
+        assert_eq!(gone, vec![b, a], "sidebar order: Inner (b) comes before a");
+        assert!(ws.tab(a).is_err() && ws.tab(b).is_err());
+        assert_eq!(ws.archive.len(), 2);
+        assert!(
+            ws.splits.is_empty(),
+            "split with a deleted tab is dissolved"
+        );
+        assert!(ws.active_tab.is_none());
+        assert!(ws.tab(c).is_ok(), "other folders are untouched");
+        assert_eq!(ws.toggle_folder(inner), Err(Error::NoSuchFolder(inner)));
+
+        // Empty folders just disappear.
+        ws.delete_folder(keep, 10).unwrap();
+        assert_eq!(ws.archive.len(), 3);
+        assert_eq!(ws.delete_folder(keep, 11), Err(Error::NoSuchFolder(keep)));
+    }
+
+    #[test]
+    fn space_style_is_validated() {
+        let mut ws = Workspace::new();
+        let id = ws.active_space;
+        ws.set_space_style(id, " 🚀 ", "#FF8800").unwrap();
+        assert_eq!(
+            (
+                ws.active_space().icon.as_str(),
+                ws.active_space().color.as_str()
+            ),
+            ("🚀", "#ff8800")
+        );
+        // Emoji with modifiers are several chars but still one icon.
+        ws.set_space_style(id, "👩🏽‍💻", "#000000").unwrap();
+        for (icon, color, err) in [
+            ("", "#000000", Error::InvalidIcon),
+            ("too long icon", "#000000", Error::InvalidIcon),
+            ("🚀", "red", Error::InvalidColor),
+            ("🚀", "#12345", Error::InvalidColor),
+            ("🚀", "#12345g", Error::InvalidColor),
+        ] {
+            assert_eq!(ws.set_space_style(id, icon, color), Err(err));
+        }
+        assert_eq!(
+            ws.active_space().icon,
+            "👩🏽‍💻",
+            "rejected changes apply nothing"
+        );
+        assert_eq!(
+            ws.set_space_style(SpaceId(99), "🚀", "#000000"),
+            Err(Error::NoSuchSpace(SpaceId(99)))
         );
     }
 

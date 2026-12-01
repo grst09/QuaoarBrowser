@@ -305,22 +305,65 @@ pub fn sidebar_message(raw: &str) {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum SidebarMsg {
     Ready,
-    Activate { id: u64 },
-    Close { id: u64 },
-    Pin { id: u64 },
-    Unpin { id: u64 },
-    Favorite { id: u64 },
-    Split { id: u64 },
-    Space { id: u64 },
+    Activate {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
+    Pin {
+        id: u64,
+    },
+    Unpin {
+        id: u64,
+    },
+    Favorite {
+        id: u64,
+    },
+    Split {
+        id: u64,
+    },
+    Space {
+        id: u64,
+    },
     NewSpace,
-    ToggleFolder { id: u64 },
+    ToggleFolder {
+        id: u64,
+    },
     NewFolder,
-    RenameSpace { id: u64, name: String },
-    RenameFolder { id: u64, name: String },
-    Query { q: String },
-    Choose { q: String, index: usize },
-    Action { name: String },
-    Move { item: DragItem, target: DropMsg },
+    RenameSpace {
+        id: u64,
+        name: String,
+    },
+    RenameFolder {
+        id: u64,
+        name: String,
+    },
+    DeleteFolder {
+        id: u64,
+    },
+    DeleteSpace {
+        id: u64,
+    },
+    SpaceStyle {
+        id: u64,
+        icon: String,
+        color: String,
+    },
+    Query {
+        q: String,
+    },
+    Choose {
+        q: String,
+        index: usize,
+    },
+    Action {
+        name: String,
+    },
+    Move {
+        item: DragItem,
+        target: DropMsg,
+    },
 }
 
 #[derive(Deserialize)]
@@ -398,7 +441,7 @@ impl Shell {
                 let colors = [
                     "#6e56cf", "#0090ff", "#30a46c", "#e5484d", "#f76b15", "#d6409f",
                 ];
-                let icons = ["🪐", "🌙", "☄️", "🌿", "🔥", "💫"];
+                let icons = ["🪐", "🌙", "🚀", "🌿", "🔥", "💫"];
                 let id = self.ws.add_space(
                     &format!("Space {n}"),
                     icons[n % icons.len()],
@@ -427,6 +470,24 @@ impl Shell {
             SidebarMsg::RenameFolder { id, name } => {
                 if let Err(e) = self.ws.rename_folder(FolderId(id), &name) {
                     eprintln!("quaoar: rename rejected: {e}");
+                }
+            }
+            SidebarMsg::DeleteFolder { id } => match self.ws.delete_folder(FolderId(id), t) {
+                Ok(gone) => self.after_delete(gone),
+                Err(e) => eprintln!("quaoar: delete rejected: {e}"),
+            },
+            SidebarMsg::DeleteSpace { id } => match self.ws.remove_space(SpaceId(id), t) {
+                Ok(gone) => {
+                    self.after_delete(gone);
+                    // The active space may have changed: show its tabs.
+                    self.ws.active_tab = None;
+                    self.show_fallback();
+                }
+                Err(e) => eprintln!("quaoar: delete rejected: {e}"),
+            },
+            SidebarMsg::SpaceStyle { id, icon, color } => {
+                if let Err(e) = self.ws.set_space_style(SpaceId(id), &icon, &color) {
+                    eprintln!("quaoar: style rejected: {e}");
                 }
             }
             SidebarMsg::Query { q } => {
@@ -564,6 +625,18 @@ impl Shell {
             _ => eprintln!("quaoar: action {name:?} is not implemented yet"),
         }
         self.render();
+    }
+
+    /// Drops the web views of deleted tabs and shows something else if the
+    /// active tab was among them.
+    fn after_delete(&mut self, gone: Vec<TabId>) {
+        let was_showing = gone.iter().any(|id| self.shown.contains(id));
+        for id in gone {
+            self.unload(id);
+        }
+        if was_showing {
+            self.show_fallback();
+        }
     }
 
     fn open_url(&mut self, url: &str) {
@@ -772,6 +845,7 @@ impl Shell {
             })).collect::<Vec<_>>(),
             "space": { "id": space.id.0, "name": space.name, "icon": space.icon, "color": space.color },
             "max_name": quaoar_core::MAX_NAME_CHARS,
+            "max_icon": quaoar_core::MAX_ICON_CHARS,
             "favorites": ws.favorites.iter().map(tab).collect::<Vec<_>>(),
             "pinned": space.pinned.iter().map(|n| node(n, &tab)).collect::<Vec<_>>(),
             "today": space.today.iter().map(tab).collect::<Vec<_>>(),

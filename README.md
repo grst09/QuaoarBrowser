@@ -22,6 +22,8 @@ What works today:
   With no favorites yet, the command bar becomes the favorites drop zone while dragging.
 - Rename spaces (double-click the space name or its ✎) and folders (✎ on hover); new spaces and
   folders start in rename mode. Enter or clicking away saves, Escape cancels.
+- Click a space's icon to pick its icon (or type any emoji) and colour (swatches or hex), or to
+  delete it. Folders have a delete button. Deleted tabs go to the archive, so nothing is lost.
 - Command bar (`Ctrl/Cmd+T` or `Ctrl/Cmd+L`): fuzzy search over tabs, spaces, archived tabs and
   actions; otherwise opens the URL or searches the web
 - Spaces with their own colour, `Ctrl/Cmd+1…9` to switch
