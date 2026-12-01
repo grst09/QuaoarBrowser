@@ -14,6 +14,8 @@ pub enum Error {
     LastSpace,
     #[error("a split view needs between 2 and 4 distinct tabs")]
     InvalidSplit,
+    #[error("that item cannot be dropped there")]
+    InvalidMove,
     #[error("no archived tab at index {0}")]
     NoSuchArchived(usize),
 }
@@ -502,7 +504,7 @@ impl Workspace {
     // --------------------------------------------------------------- helpers
 
     /// Detaches a tab from wherever it lives and returns it.
-    fn take_tab(&mut self, id: TabId) -> Result<Tab> {
+    pub(crate) fn take_tab(&mut self, id: TabId) -> Result<Tab> {
         if let Some(i) = self.favorites.iter().position(|t| t.id == id) {
             return Ok(self.favorites.remove(i));
         }
@@ -535,7 +537,7 @@ fn collect_tabs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Tab>) {
     }
 }
 
-fn collect_tab_ids(nodes: &[Node], out: &mut Vec<TabId>) {
+pub(crate) fn collect_tab_ids(nodes: &[Node], out: &mut Vec<TabId>) {
     let mut tabs = Vec::new();
     collect_tabs(nodes, &mut tabs);
     out.extend(tabs.into_iter().map(|t| t.id));
@@ -556,7 +558,7 @@ fn find_in_nodes_mut(nodes: &mut [Node], id: TabId) -> Option<&mut Tab> {
     None
 }
 
-fn find_folder_mut(nodes: &mut [Node], id: FolderId) -> Option<&mut Folder> {
+pub(crate) fn find_folder_mut(nodes: &mut [Node], id: FolderId) -> Option<&mut Folder> {
     for node in nodes {
         if let Node::Folder(f) = node {
             if f.id == id {
@@ -570,7 +572,7 @@ fn find_folder_mut(nodes: &mut [Node], id: FolderId) -> Option<&mut Folder> {
     None
 }
 
-fn contains_folder(nodes: &[Node], id: FolderId) -> bool {
+pub(crate) fn contains_folder(nodes: &[Node], id: FolderId) -> bool {
     nodes.iter().any(|n| match n {
         Node::Folder(f) => f.id == id || contains_folder(&f.children, id),
         Node::Tab(_) => false,

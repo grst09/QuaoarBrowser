@@ -17,6 +17,9 @@ spaces, pinned folders, auto-archiving and a command bar — with its own look.
 What works today:
 
 - Sidebar with pinned tabs and folders, unpinned "today" tabs, favorites and a space switcher
+- Drag and drop in the sidebar: reorder tabs and folders, drop tabs into folders, drag between
+  today / pinned / favorites (pinning or unpinning on the way), or onto a space to move it there.
+  With no favorites yet, the command bar becomes the favorites drop zone while dragging.
 - Command bar (`Ctrl/Cmd+T` or `Ctrl/Cmd+L`): fuzzy search over tabs, spaces, archived tabs and
   actions; otherwise opens the URL or searches the web
 - Spaces with their own colour, `Ctrl/Cmd+1…9` to switch

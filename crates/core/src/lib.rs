@@ -6,6 +6,7 @@
 
 mod command;
 mod model;
+mod moves;
 mod persist;
 mod workspace;
 
@@ -14,5 +15,6 @@ pub use model::{
     ArchivedTab, Folder, FolderId, Node, Space, SpaceId, SplitOrientation, SplitView, Tab, TabId,
     TabSection, Timestamp,
 };
+pub use moves::{DropTarget, NodeRef, Section};
 pub use persist::{load, save};
 pub use workspace::{Error, Settings, Workspace};

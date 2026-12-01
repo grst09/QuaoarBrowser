@@ -12,7 +12,10 @@ use std::{
 };
 
 use cef::*;
-use quaoar_core::{CommandKind, Node, SplitOrientation, Tab, TabId, TabSection, Workspace};
+use quaoar_core::{
+    CommandKind, DropTarget, FolderId, Node, NodeRef, Section, SpaceId, SplitOrientation, Tab,
+    TabId, TabSection, Workspace,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -315,6 +318,65 @@ enum SidebarMsg {
     Query { q: String },
     Choose { q: String, index: usize },
     Action { name: String },
+    Move { item: DragItem, target: DropMsg },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DragItem {
+    Tab { id: u64 },
+    Folder { id: u64 },
+}
+
+/// A drop position as the sidebar describes it.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum DropMsg {
+    Before { node: NodeMsg },
+    After { node: NodeMsg },
+    Into { folder: u64 },
+    End { section: SectionMsg },
+    Space { id: u64 },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum NodeMsg {
+    Tab { id: u64 },
+    Folder { id: u64 },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SectionMsg {
+    Favorites,
+    Pinned,
+    Today,
+}
+
+impl From<NodeMsg> for NodeRef {
+    fn from(n: NodeMsg) -> Self {
+        match n {
+            NodeMsg::Tab { id } => NodeRef::Tab(TabId(id)),
+            NodeMsg::Folder { id } => NodeRef::Folder(FolderId(id)),
+        }
+    }
+}
+
+impl From<DropMsg> for DropTarget {
+    fn from(d: DropMsg) -> Self {
+        match d {
+            DropMsg::Before { node } => DropTarget::Before(node.into()),
+            DropMsg::After { node } => DropTarget::After(node.into()),
+            DropMsg::Into { folder } => DropTarget::IntoFolder(FolderId(folder)),
+            DropMsg::End { section } => DropTarget::EndOf(match section {
+                SectionMsg::Favorites => Section::Favorites,
+                SectionMsg::Pinned => Section::Pinned,
+                SectionMsg::Today => Section::Today,
+            }),
+            DropMsg::Space { id } => DropTarget::Space(SpaceId(id)),
+        }
+    }
 }
 
 impl Shell {
@@ -328,7 +390,7 @@ impl Shell {
             SidebarMsg::Unpin { id } => drop(self.ws.unpin_tab(TabId(id))),
             SidebarMsg::Favorite { id } => drop(self.ws.add_favorite(TabId(id))),
             SidebarMsg::Split { id } => self.split_with(TabId(id)),
-            SidebarMsg::Space { id } => self.switch_space(quaoar_core::SpaceId(id)),
+            SidebarMsg::Space { id } => self.switch_space(SpaceId(id)),
             SidebarMsg::NewSpace => {
                 let n = self.ws.spaces.len() + 1;
                 let colors = [
@@ -342,9 +404,7 @@ impl Shell {
                 );
                 self.switch_space(id);
             }
-            SidebarMsg::ToggleFolder { id } => {
-                drop(self.ws.toggle_folder(quaoar_core::FolderId(id)))
-            }
+            SidebarMsg::ToggleFolder { id } => drop(self.ws.toggle_folder(FolderId(id))),
             SidebarMsg::NewFolder => {
                 let space = self.ws.active_space;
                 drop(self.ws.create_folder(space, "New Folder", None));
@@ -380,6 +440,21 @@ impl Shell {
                 }
             }
             SidebarMsg::Action { name } => self.action(&name),
+            SidebarMsg::Move { item, target } => {
+                let result = match item {
+                    DragItem::Tab { id } => self.ws.move_tab(TabId(id), target.into()),
+                    DragItem::Folder { id } => self.ws.move_folder(FolderId(id), target.into()),
+                };
+                if let Err(e) = result {
+                    eprintln!("quaoar: move rejected: {e}");
+                }
+                // A tab dragged to another space leaves this one: show something else.
+                let space = self.ws.active_space;
+                let _ = self.ws.switch_space(space);
+                if self.ws.active_tab.is_none() {
+                    self.show_fallback();
+                }
+            }
         }
         self.render();
     }
@@ -590,7 +665,7 @@ impl Shell {
         self.shown.retain(|&t| t != id);
     }
 
-    fn switch_space(&mut self, id: quaoar_core::SpaceId) {
+    fn switch_space(&mut self, id: SpaceId) {
         if self.ws.switch_space(id).is_ok() {
             self.show_fallback();
         }

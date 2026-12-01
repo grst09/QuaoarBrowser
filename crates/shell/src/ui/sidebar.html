@@ -75,6 +75,36 @@
   .footer button { min-width: 28px; height: 28px; font-size: 14px; }
   .footer .on { background: var(--active); }
   .archived { font-size: 11px; color: var(--fg-dim); padding: 0 6px; }
+
+  /* drag and drop */
+  .favorites.empty { display: none; }
+  /* Empty drop zones keep their size so nothing shifts when a drag starts. */
+  #pinned:empty { min-height: 34px; border-radius: 10px; }
+  #today { min-height: 40px; }
+  body.dragging, body.dragging * { cursor: grabbing !important; }
+  body.dragging .row:hover { background: none; }
+  body.dragging .row:hover .acts { display: none; }
+  body.dragging #pinned:empty, #fav-pad {
+    display: flex; align-items: center; justify-content: center;
+    border: 1px dashed rgba(255, 255, 255, 0.35); border-radius: 10px; color: var(--fg-dim); font-size: 11px;
+  }
+  body.dragging #pinned:empty::before { content: "Drop here to pin"; }
+  /* With no favorites yet, the command bar turns into their drop zone while dragging. */
+  #fav-pad { position: absolute; left: 10px; right: 10px; top: 0; height: 35px; background: color-mix(in srgb, var(--space) 60%, #0b0a12); display: none; }
+  body.dragging.no-favs #fav-pad { display: flex; }
+  .drag-src { opacity: 0.35; }
+  .drop-into { outline: 2px solid rgba(255, 255, 255, 0.75); outline-offset: -2px; border-radius: 8px; }
+  #drop-line {
+    position: fixed; z-index: 20; pointer-events: none; display: none;
+    background: #fff; border-radius: 2px; box-shadow: 0 0 6px rgba(255, 255, 255, 0.6);
+  }
+  #ghost {
+    position: fixed; z-index: 30; pointer-events: none; display: none;
+    max-width: 200px; padding: 5px 10px; border-radius: 8px; font-size: 12px;
+    background: rgba(20, 18, 30, 0.92); border: 1px solid var(--line);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 </style>
 </head>
 <body>
@@ -89,20 +119,23 @@
   <div class="command">
     <input id="q" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
     <div id="results"></div>
+    <div id="fav-pad" data-zone="favorites">Drop here to add to favorites</div>
   </div>
   <div class="scroll">
-    <div class="favorites" id="favorites"></div>
+    <div class="favorites" id="favorites" data-zone="favorites"></div>
     <div class="label"><span>PINNED</span><button id="new-folder" title="New folder">+ Folder</button></div>
-    <div id="pinned"></div>
+    <div id="pinned" data-zone="pinned"></div>
     <div class="divider"></div>
-    <div class="row newtab" id="new-tab"><div class="icon">+</div><div class="title">New Tab</div></div>
-    <div id="today"></div>
+    <div class="row newtab" id="new-tab" data-zone="today-top"><div class="icon">+</div><div class="title">New Tab</div></div>
+    <div id="today" data-zone="today"></div>
   </div>
   <div class="footer">
     <div class="spaces" id="spaces"></div>
     <button title="New space" id="new-space">+</button>
     <button class="archived" id="archived" title="Search archived tabs in the command bar"></button>
   </div>
+<div id="drop-line"></div>
+<div id="ghost"></div>
 <script>
 (() => {
   const send = (msg) => console.log("quaoar:" + JSON.stringify(msg));
@@ -149,6 +182,7 @@
     act("×", pinned ? "Unload" : "Close", { cmd: "close", id: tab.id });
     row.append(acts);
     row.onclick = () => send({ cmd: "activate", id: tab.id });
+    draggable(row, "tab", tab.id, pinned ? "pinned" : "today", tab.title);
     return row;
   }
 
@@ -158,6 +192,8 @@
     const head = el("div", "row");
     head.append(el("div", "icon", node.collapsed ? "▸" : "▾"), el("div", "title", node.name));
     head.onclick = () => send({ cmd: "toggle_folder", id: node.id });
+    head.dataset.collapsed = node.collapsed ? "1" : "";
+    draggable(head, "folder", node.id, "pinned", node.name);
     const kids = el("div", "children");
     node.children.forEach((c) => kids.append(nodeEl(c)));
     wrap.append(head, kids);
@@ -203,23 +239,173 @@
   $("new-folder").onclick = () => send({ cmd: "new_folder" });
   $("archived").onclick = () => q.focus();
 
+  // ---- drag and drop
+  // Pointer-driven (not HTML5 drag and drop) so dragging stays inside the
+  // sidebar and works the same on every platform.
+  let press = null, drag = null, pendingModel = null, suppressClick = false;
+  const line = $("drop-line"), ghost = $("ghost"), scroller = document.querySelector(".scroll");
+
+  function draggable(node, kind, id, section, label) {
+    node.dataset.drag = kind;
+    node.dataset.id = id;
+    node.dataset.section = section;
+    node.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".acts")) return;
+      press = { node, x: e.clientX, y: e.clientY, pointer: e.pointerId, item: { kind, id }, label };
+    });
+  }
+
+  function startDrag() {
+    drag = press;
+    drag.node.setPointerCapture(drag.pointer);
+    drag.node.classList.add("drag-src");
+    // A folder can't be dropped inside itself.
+    drag.forbidden = drag.item.kind === "folder" ? drag.node.parentElement : null;
+    document.body.classList.add("dragging");
+    ghost.textContent = drag.label || "Untitled";
+    ghost.style.display = "block";
+  }
+
+  const nodeRef = (n) => ({ kind: n.dataset.drag, id: Number(n.dataset.id) });
+
+  // Works out what is under the pointer: the move to send and how to show it.
+  function dropAt(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return null;
+    const folderDrag = drag.item.kind === "folder";
+
+    const space = hit.closest("[data-space]");
+    if (space) return { target: { type: "space", id: Number(space.dataset.space) }, box: space };
+
+    const node = hit.closest("[data-drag]");
+    if (node && node !== drag.node && !(drag.forbidden && drag.forbidden.contains(node))) {
+      if (folderDrag && node.dataset.section !== "pinned") return null;
+      const r = node.getBoundingClientRect();
+      if (node.dataset.section === "favorites") {
+        const after = x > r.left + r.width / 2;
+        return { target: { type: after ? "after" : "before", node: nodeRef(node) }, vline: { r, after } };
+      }
+      const f = (y - r.top) / r.height;
+      if (node.dataset.drag === "folder") {
+        const collapsed = node.dataset.collapsed === "1";
+        if (f < 0.25) return { target: { type: "before", node: nodeRef(node) }, hline: { r, after: false } };
+        if (collapsed && f > 0.75) {
+          return { target: { type: "after", node: nodeRef(node) }, hline: { r, after: true } };
+        }
+        return { target: { type: "into", folder: Number(node.dataset.id) }, box: node };
+      }
+      const after = f >= 0.5;
+      return { target: { type: after ? "after" : "before", node: nodeRef(node) }, hline: { r, after } };
+    }
+    if (node) return null;
+
+    const zone = hit.closest("[data-zone]");
+    if (!zone) return null;
+    const section = zone.dataset.zone;
+    if (section === "today-top") {
+      if (folderDrag) return null;
+      // "New Tab" row: drop at the top of today's tabs.
+      const first = $("today").querySelector("[data-drag]");
+      if (first && first !== drag.node) {
+        return { target: { type: "before", node: nodeRef(first) }, hline: { r: first.getBoundingClientRect(), after: false } };
+      }
+      return { target: { type: "end", section: "today" }, box: $("today") };
+    }
+    if (folderDrag && section !== "pinned") return null;
+    return { target: { type: "end", section }, box: zone };
+  }
+
+  let shownBox = null;
+  function showDrop(d) {
+    if (shownBox) shownBox.classList.remove("drop-into");
+    shownBox = null;
+    line.style.display = "none";
+    if (!d) return;
+    if (d.box) {
+      shownBox = d.box;
+      shownBox.classList.add("drop-into");
+    } else if (d.hline) {
+      const { r, after } = d.hline;
+      Object.assign(line.style, {
+        display: "block", left: r.left + 4 + "px", width: r.width - 8 + "px", height: "2px",
+        top: (after ? r.bottom : r.top) - 1 + "px",
+      });
+    } else if (d.vline) {
+      const { r, after } = d.vline;
+      Object.assign(line.style, {
+        display: "block", top: r.top + 4 + "px", height: r.height - 8 + "px", width: "2px",
+        left: (after ? r.right + 3 : r.left - 4) + "px",
+      });
+    }
+  }
+
+  function endDrag(commit) {
+    if (drag) {
+      if (commit && drag.drop) send({ cmd: "move", item: drag.item, target: drag.drop.target });
+      drag.node.classList.remove("drag-src");
+      document.body.classList.remove("dragging");
+      ghost.style.display = "none";
+      showDrop(null);
+      // Swallow the click that the releasing pointerup produces.
+      suppressClick = true;
+      drag = null;
+      if (pendingModel) {
+        const m = pendingModel;
+        pendingModel = null;
+        window.quaoar.render(m);
+      }
+    }
+    press = null;
+  }
+
+  document.addEventListener("pointermove", (e) => {
+    if (!drag) {
+      if (!press || e.pointerId !== press.pointer) return;
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 5) return;
+      startDrag();
+    }
+    // Keep the drag label inside the sidebar (it flips above the pointer near the bottom).
+    const gw = ghost.offsetWidth, gh = ghost.offsetHeight;
+    ghost.style.left = Math.max(4, Math.min(e.clientX + 12, innerWidth - gw - 4)) + "px";
+    ghost.style.top = (e.clientY + 8 + gh > innerHeight - 4 ? e.clientY - gh - 8 : e.clientY + 8) + "px";
+    // Scroll the tab list when dragging near its edges.
+    const sr = scroller.getBoundingClientRect();
+    if (e.clientY < sr.top + 24) scroller.scrollTop -= 10;
+    else if (e.clientY > sr.bottom - 24) scroller.scrollTop += 10;
+    drag.drop = dropAt(e.clientX, e.clientY);
+    showDrop(drag.drop);
+  });
+  document.addEventListener("pointerup", () => endDrag(true));
+  document.addEventListener("pointercancel", () => endDrag(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && drag) endDrag(false); });
+  // The click that ends a drag must not also activate the item.
+  document.addEventListener("click", (e) => {
+    if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  // ...but never let a stale flag eat a later, unrelated click.
+  document.addEventListener("pointerdown", () => (suppressClick = false), true);
+
   window.quaoar = {
     render(m) {
+      if (drag) { pendingModel = m; return; }
       document.documentElement.style.setProperty("--space", m.space.color);
       $("favorites").replaceChildren(...m.favorites.map((t) => {
         const f = el("div", "fav" + (t.active ? " active" : ""));
         f.title = t.title;
         f.append(icon(t));
         f.onclick = () => send({ cmd: "activate", id: t.id });
+        draggable(f, "tab", t.id, "favorites", t.title);
         return f;
       }));
-      $("favorites").style.display = m.favorites.length ? "" : "none";
+      $("favorites").classList.toggle("empty", !m.favorites.length);
+      document.body.classList.toggle("no-favs", !m.favorites.length);
       $("pinned").replaceChildren(...m.pinned.map(nodeEl));
       $("today").replaceChildren(...m.today.map((t) => tabRow(t, false)));
       $("spaces").replaceChildren(...m.spaces.map((s) => {
         const b = el("button", s.active ? "on" : "", s.icon);
         b.title = s.name;
         b.onclick = () => send({ cmd: "space", id: s.id });
+        b.dataset.space = s.id;
         return b;
       }));
       $("archived").textContent = m.archived ? `${m.archived} archived` : "";
