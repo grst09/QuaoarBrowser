@@ -7,6 +7,7 @@ mod app;
 mod handlers;
 #[cfg(target_os = "macos")]
 mod mac;
+mod sandbox;
 mod shell;
 
 use cef::*;
@@ -45,8 +46,15 @@ fn main() {
 
     let data_dir = shell::data_dir();
     let mut app = app::QuaoarApp::new();
+    let no_sandbox = match sandbox::check() {
+        Ok(()) => 0,
+        Err(reason) => {
+            eprintln!("quaoar: running without Chromium's sandbox: {reason}");
+            1
+        }
+    };
     let settings = Settings {
-        no_sandbox: 1,
+        no_sandbox,
         root_cache_path: CefString::from(data_dir.to_string_lossy().as_ref()),
         cache_path: CefString::from(data_dir.join("profile").to_string_lossy().as_ref()),
         ..Default::default()

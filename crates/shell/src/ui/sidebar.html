@@ -616,6 +616,9 @@
   function closePopover() {
     popover.classList.remove("open");
     popover.refresh = null;
+    const onClose = popover.onClose;
+    popover.onClose = null;
+    if (onClose) onClose();
   }
   document.addEventListener("pointerdown", (e) => {
     if (popover.classList.contains("open") && !popover.contains(e.target)) closePopover();
@@ -633,6 +636,31 @@
     });
     // Focus once the popover is visible, so Enter confirms.
     popover.querySelector("button.danger").focus();
+  }
+
+  // A page asked "leave site?" (it has unsaved changes). Any way of
+  // dismissing the box other than Leave counts as Stay.
+  function confirmLeave({ title, reload }) {
+    let answered = false;
+    const answer = (leave) => {
+      if (answered) return;
+      answered = true;
+      send({ cmd: "leave_answer", leave });
+    };
+    openPopover($("q"), (p) => {
+      const go = el("button", "danger", reload ? "Reload" : "Leave");
+      const stay = el("button", null, "Stay");
+      go.onclick = () => { answer(true); closePopover(); };
+      stay.onclick = () => { answer(false); closePopover(); };
+      const actions = el("div", "pop-actions");
+      actions.append(stay, go);
+      p.append(
+        el("div", "pop-text", `“${title}” may have unsaved changes. ${reload ? "Reload" : "Leave"} anyway?`),
+        actions,
+      );
+    });
+    popover.onClose = () => answer(false);
+    popover.querySelector("button").focus(); // Stay
   }
 
   const countTabs = (nodes) => nodes.reduce((n, x) => n + (x.type === "folder" ? countTabs(x.children) : 1), 0);
@@ -1056,6 +1084,7 @@
     editSpace,
     openArchive,
     openSettings,
+    confirmLeave,
     settings: fillSettings,
     settingsError(msg) { setError.textContent = msg.replace(/^invalid setting: /, ""); },
     toast,

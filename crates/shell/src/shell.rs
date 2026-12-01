@@ -42,6 +42,11 @@ struct Shell {
     contexts: HashMap<SpaceId, RequestContext>,
     /// The floating preview, if one is open.
     peek: Option<Peek>,
+    /// Tabs asked to close that are waiting for their page (it may ask
+    /// "leave site?"); they leave the workspace once the browser is gone.
+    closing_tabs: std::collections::HashSet<TabId>,
+    /// A page's "leave site?" question waiting for the user's answer.
+    unload_prompt: Option<(TabId, JsdialogCallback)>,
 }
 
 /// A page previewed over the current tab (links opened from pinned tabs
@@ -56,11 +61,18 @@ struct Peek {
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     static PENDING_CLOSE: RefCell<Vec<BrowserView>> = const { RefCell::new(Vec::new()) };
+    /// Work that calls into CEF in ways that can re-enter our handlers
+    /// synchronously; run once the state borrow is released.
+    static PENDING_AFTER: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
     /// Browsers to close whose view may already be gone (the peek's).
     static PENDING_CLOSE_BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` against the shell state, then performs any queued browser closes.
+fn after(f: impl FnOnce() + 'static) {
+    PENDING_AFTER.with(|p| p.borrow_mut().push(Box::new(f)));
+}
+
 fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
     let out = SHELL.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
@@ -75,6 +87,10 @@ fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
         if let Some(host) = browser.host() {
             host.close_browser(1);
         }
+    }
+    let after: Vec<_> = PENDING_AFTER.with(|p| p.borrow_mut().drain(..).collect());
+    for f in after {
+        f();
     }
     out
 }
@@ -135,6 +151,8 @@ pub fn start(url: Option<String>) {
             closing: false,
             contexts: HashMap::new(),
             peek: None,
+            closing_tabs: Default::default(),
+            unload_prompt: None,
         })
     });
     with(|s| s.remove_stale_profiles());
@@ -184,6 +202,9 @@ pub fn on_window_close_requested() -> bool {
             s.closing = true;
             s.save();
             s.close_peek();
+            if let Some((_, callback)) = s.unload_prompt.take() {
+                after(move || callback.cont(1, None));
+            }
             let views: Vec<_> = s
                 .views
                 .drain()
@@ -212,17 +233,73 @@ pub fn on_browser_created(tab: Option<TabId>, is_peek: bool, browser: Option<Bro
     });
 }
 
-pub fn on_browser_closed(tab: Option<TabId>) {
+pub fn on_browser_closed(tab: Option<TabId>, browser: Option<Browser>) {
     let quit = with(|s| {
         s.live_browsers = s.live_browsers.saturating_sub(1);
         if let Some(tab) = tab {
-            s.views.remove(&tab);
+            // Only forget the view if it's this browser's: a tab can get a new
+            // view (e.g. after a profile switch) before the old one finishes.
+            let same = |v: &BrowserView| match (v.browser(), &browser) {
+                (Some(a), Some(b)) => a.identifier() == b.identifier(),
+                _ => false,
+            };
+            if s.views.get(&tab).is_some_and(same) {
+                s.views.remove(&tab);
+            }
+            if s.closing_tabs.remove(&tab) && !s.closing {
+                s.finish_close(tab);
+                s.render();
+            }
         }
         s.closing && s.live_browsers == 0
     });
     if quit.unwrap_or(false) {
         quit_message_loop();
     }
+}
+
+/// A tab's browser is ready to close (its page agreed to leave). Returns
+/// true to keep CEF from closing the whole window, which is its default for
+/// a browser still attached to it; we finish the close by taking the tab's
+/// view out of the layout instead. During app quit the default applies.
+pub fn tab_do_close(tab: TabId) -> bool {
+    with(|s| {
+        if s.closing {
+            return false;
+        }
+        if s.closing_tabs.remove(&tab) {
+            s.finish_close(tab);
+            s.render();
+        } else if s.shown.contains(&tab) {
+            s.shown.retain(|&t| t != tab);
+            s.place_views();
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// A page wants to confirm leaving (it has a `beforeunload` handler). Asks
+/// in the sidebar; returns true because the answer comes later.
+pub fn on_before_unload(tab: TabId, is_reload: bool, callback: Option<JsdialogCallback>) -> bool {
+    let Some(callback) = callback else {
+        return false;
+    };
+    with(|s| {
+        if let Some((_, old)) = s.unload_prompt.take() {
+            after(move || old.cont(0, None));
+        }
+        let title =
+            s.ws.tab(tab)
+                .map(|t| t.display_title().to_string())
+                .unwrap_or_default();
+        s.unload_prompt = Some((tab, callback));
+        s.sidebar_js(&format!(
+            "quaoar.confirmLeave({})",
+            json!({ "title": title, "reload": is_reload })
+        ));
+    })
+    .is_some()
 }
 
 pub fn on_address_change(tab: TabId, url: &str) {
@@ -462,6 +539,10 @@ enum SidebarMsg {
     /// The sidebar selected text to copy (see `quaoar.copy`).
     CopySelection,
     SettingsGet,
+    /// The answer to a page's "leave site?" question.
+    LeaveAnswer {
+        leave: bool,
+    },
     Peek {
         action: String,
     },
@@ -641,6 +722,15 @@ impl Shell {
                 _ => self.close_peek(),
             },
             SidebarMsg::SpaceProfile { id, own } => self.set_space_profile(SpaceId(id), own),
+            SidebarMsg::LeaveAnswer { leave } => {
+                if let Some((tab, callback)) = self.unload_prompt.take() {
+                    if !leave {
+                        self.closing_tabs.remove(&tab);
+                    }
+                    after(move || callback.cont(leave as i32, None));
+                }
+                return;
+            }
             SidebarMsg::SettingsGet => {
                 self.send_settings();
                 return;
@@ -1002,7 +1092,25 @@ impl Shell {
         }
     }
 
+    /// Closes a tab. A loaded page is asked first (it may want to confirm
+    /// leaving); the tab goes once its browser has closed.
     fn close(&mut self, id: TabId) {
+        if !self.closing
+            && let Some(browser) = self.views.get(&id).and_then(|v| v.browser())
+        {
+            if self.closing_tabs.insert(id) {
+                after(move || {
+                    if let Some(host) = browser.host() {
+                        host.close_browser(0);
+                    }
+                });
+            }
+            return;
+        }
+        self.finish_close(id);
+    }
+
+    fn finish_close(&mut self, id: TabId) {
         let was_shown = self.shown.contains(&id);
         if self.ws.close_tab(id, now()).is_err() {
             return;

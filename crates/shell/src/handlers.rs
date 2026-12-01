@@ -199,6 +199,28 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(TabFocusHandler::new(self.tab))
         }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(TabDialogHandler::new(self.tab))
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct TabDialogHandler {
+        tab: TabId,
+    }
+
+    impl JsdialogHandler {
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message_text: Option<&CefString>,
+            is_reload: ::std::os::raw::c_int,
+            callback: Option<&mut JsdialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            shell::on_before_unload(self.tab, is_reload != 0, callback.cloned()) as i32
+        }
     }
 }
 
@@ -280,12 +302,19 @@ wrap_life_span_handler! {
             1
         }
 
+        fn do_close(&self, _browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+            match self.tab {
+                Some(tab) => shell::tab_do_close(tab) as i32,
+                None => 0,
+            }
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             shell::on_browser_created(self.tab, self.is_peek, browser.cloned());
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            shell::on_browser_closed(self.tab);
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            shell::on_browser_closed(self.tab, browser.cloned());
         }
     }
 }

@@ -67,5 +67,6 @@ Shell features (planned):
 8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),
    AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.
 
-Also open: enable the Chromium sandbox (currently `no_sandbox`), confirm-on-close for pages with
-`beforeunload` handlers (close is forced today).
+Also open: the Chromium sandbox on macOS and Windows (on for Linux), resizing split panes by
+dragging, and asking pages with unsaved changes before quitting the app (closing a tab asks;
+quitting closes everything).

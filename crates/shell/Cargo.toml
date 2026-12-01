@@ -24,6 +24,9 @@ cef = { version = "=158.0.0", default-features = false, features = ["build-util"
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
 objc2-foundation = "0.3.2"
