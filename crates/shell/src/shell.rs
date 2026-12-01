@@ -24,7 +24,6 @@ use crate::handlers::{self, ArchiveTick};
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 const SIDEBAR_WIDTH: i32 = 260;
 const ARCHIVE_TICK_MS: i64 = 60_000;
-const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 struct Shell {
     ws: Workspace,
@@ -147,23 +146,9 @@ pub fn start(url: Option<String>) {
 /// Lays out the window once it exists: sidebar on the left, content on the right.
 pub fn on_window_created(window: &mut Window) {
     with(|s| {
-        let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
-            horizontal: 1,
-            cross_axis_alignment: AxisAlignment::STRETCH,
-            ..Default::default()
-        }));
-        if let Some(sidebar) = &s.sidebar {
-            window.add_child_view(Some(&mut View::from(sidebar)));
-        }
-        if let Some(content) = &s.content {
-            let mut view = View::from(content);
-            window.add_child_view(Some(&mut view));
-            if let Some(layout) = layout {
-                layout.set_flex_for_view(Some(&mut view), 1);
-            }
-        }
         window.set_title(Some(&CefString::from("Quaoar")));
         s.window = Some(window.clone());
+        s.layout_window();
         window.show();
         s.place_views();
     });
@@ -391,6 +376,10 @@ enum SidebarMsg {
     },
     /// The sidebar selected text to copy (see `quaoar.copy`).
     CopySelection,
+    SettingsGet,
+    SettingsSave {
+        settings: quaoar_core::Settings,
+    },
     Query {
         q: String,
     },
@@ -555,6 +544,25 @@ impl Shell {
                 }
                 return;
             }
+            SidebarMsg::SettingsGet => {
+                self.send_settings();
+                return;
+            }
+            SidebarMsg::SettingsSave { settings } => {
+                let side_changed = settings.sidebar_right != self.ws.settings.sidebar_right;
+                match self.ws.update_settings(settings) {
+                    Ok(()) => {
+                        if side_changed {
+                            self.layout_window();
+                        }
+                        self.send_settings();
+                        self.sidebar_js("quaoar.toast('Settings saved')");
+                    }
+                    Err(e) => {
+                        self.sidebar_js(&format!("quaoar.settingsError({})", json!(e.to_string())))
+                    }
+                }
+            }
             SidebarMsg::CopySelection => {
                 // Chromium's own copy command works where the async clipboard
                 // API doesn't (the sidebar is a data: page, not a secure context).
@@ -609,7 +617,8 @@ impl Shell {
                     CommandKind::Action(a) => self.action(a),
                     CommandKind::OpenUrl(url) => self.open_url(&url),
                     CommandKind::Search(q) => {
-                        self.open_url(&format!("{SEARCH_URL}{}", percent_encode(&q)))
+                        let url = self.ws.search_url(&q);
+                        self.open_url(&url)
                     }
                 }
             }
@@ -708,6 +717,10 @@ impl Shell {
                 for id in archived {
                     self.unload(id);
                 }
+            }
+            "settings" => {
+                self.sidebar_js("quaoar.openSettings()");
+                return;
             }
             "show-archive" => {
                 self.sidebar_js("quaoar.openArchive()");
@@ -922,6 +935,36 @@ impl Shell {
         }
     }
 
+    /// Puts the sidebar and the content panel into the window, sidebar on
+    /// the side the settings ask for.
+    fn layout_window(&self) {
+        let Some(window) = &self.window else { return };
+        window.remove_all_child_views();
+        let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+            horizontal: 1,
+            cross_axis_alignment: AxisAlignment::STRETCH,
+            ..Default::default()
+        }));
+        let mut sidebar = self.sidebar.as_ref().map(View::from);
+        let mut content = self.content.as_ref().map(View::from);
+        let order = if self.ws.settings.sidebar_right {
+            [&mut content, &mut sidebar]
+        } else {
+            [&mut sidebar, &mut content]
+        };
+        for view in order.into_iter().flatten() {
+            window.add_child_view(Some(view));
+        }
+        if let (Some(layout), Some(content)) = (layout, content.as_mut()) {
+            layout.set_flex_for_view(Some(content), 1);
+        }
+        window.layout();
+    }
+
+    fn send_settings(&self) {
+        self.sidebar_js(&format!("quaoar.settings({})", json!(self.ws.settings)));
+    }
+
     fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
         if let Some(sidebar) = &self.sidebar {
@@ -1064,16 +1107,4 @@ fn data_uri(content: &str, mime: &str) -> String {
     let encoded = CefString::from(&base64_encode(Some(content.as_bytes())));
     let encoded = CefString::from(&uriencode(Some(&encoded), 0)).to_string();
     format!("data:{mime};base64,{encoded}")
-}
-
-fn percent_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            b' ' => "+".into(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }

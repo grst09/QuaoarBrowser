@@ -35,6 +35,8 @@ What works today:
 - Unpinned tabs idle for 12 h are archived; closing a tab archives it; closing a pinned tab unloads it
 - Archive panel (click "N archived" or "Show Archive" in the command bar): filter, restore, remove or clear
 - Session saved continuously and restored on launch
+- Settings (⚙ in the sidebar footer, or "Settings" in the command bar): auto-archive delay or never,
+  archive size, search engine (7 presets or a custom URL with `%s`), sidebar on the left or right
 
 ### Keyboard shortcuts
 

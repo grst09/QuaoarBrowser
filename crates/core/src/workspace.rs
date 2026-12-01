@@ -22,6 +22,8 @@ pub enum Error {
     InvalidIcon,
     #[error("colours must look like #rrggbb")]
     InvalidColor,
+    #[error("invalid setting: {0}")]
+    InvalidSetting(&'static str),
     #[error("no archived tab at index {0}")]
     NoSuchArchived(usize),
 }
@@ -29,6 +31,8 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Fields missing from older session files take their defaults.
+#[serde(default)]
 pub struct Settings {
     /// Unpinned tabs idle for longer than this are archived. `None` disables
     /// auto-archive.
@@ -36,6 +40,17 @@ pub struct Settings {
     /// How many archived tabs to keep.
     pub archive_limit: usize,
     pub new_tab_url: String,
+    /// Web search URL with `%s` where the query goes.
+    pub search_url: String,
+    /// Show the sidebar on the right-hand side of the window.
+    pub sidebar_right: bool,
+}
+
+impl Settings {
+    pub const MIN_ARCHIVE_LIMIT: usize = 10;
+    pub const MAX_ARCHIVE_LIMIT: usize = 10_000;
+    /// Shortest auto-archive delay: one minute.
+    pub const MIN_ARCHIVE_AFTER_SECS: u64 = 60;
 }
 
 impl Default for Settings {
@@ -44,6 +59,8 @@ impl Default for Settings {
             archive_after_secs: Some(12 * 60 * 60),
             archive_limit: 500,
             new_tab_url: "about:blank".into(),
+            search_url: "https://duckduckgo.com/?q=%s".into(),
+            sidebar_right: false,
         }
     }
 }
@@ -89,6 +106,43 @@ impl Workspace {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    // -------------------------------------------------------------- settings
+
+    /// Replaces the settings after checking them. A smaller archive limit
+    /// trims the oldest archived tabs.
+    pub fn update_settings(&mut self, new: Settings) -> Result<()> {
+        if new
+            .archive_after_secs
+            .is_some_and(|s| s < Settings::MIN_ARCHIVE_AFTER_SECS)
+        {
+            return Err(Error::InvalidSetting("archive delay is under a minute"));
+        }
+        if !(Settings::MIN_ARCHIVE_LIMIT..=Settings::MAX_ARCHIVE_LIMIT).contains(&new.archive_limit)
+        {
+            return Err(Error::InvalidSetting("archive size is out of range"));
+        }
+        let url = new.search_url.trim();
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        if !web || url.matches("%s").count() != 1 || url.contains(char::is_whitespace) {
+            return Err(Error::InvalidSetting(
+                "search URL must be an http(s) address containing %s once",
+            ));
+        }
+        self.archive.truncate(new.archive_limit);
+        self.settings = Settings {
+            search_url: url.to_string(),
+            ..new
+        };
+        Ok(())
+    }
+
+    /// The web search URL for a query.
+    pub fn search_url(&self, query: &str) -> String {
+        self.settings
+            .search_url
+            .replacen("%s", &percent_encode(query), 1)
     }
 
     // ---------------------------------------------------------------- spaces
@@ -684,6 +738,19 @@ fn collect_tabs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Tab>) {
     }
 }
 
+/// Encodes a search query for a URL (form encoding: spaces become `+`).
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// Longest space icon, in characters (enough for emoji with modifiers).
 pub const MAX_ICON_CHARS: usize = 8;
 
@@ -1185,6 +1252,73 @@ mod tests {
         ws.leave_split(t[0]);
         ws.leave_split(t[5]);
         assert!(ws.splits.is_empty());
+    }
+
+    #[test]
+    fn settings_are_validated_and_applied() {
+        let mut ws = Workspace::new();
+        assert_eq!(
+            ws.search_url("rust & cef"),
+            "https://duckduckgo.com/?q=rust+%26+cef"
+        );
+
+        for i in 0..20 {
+            let id = ws.open_tab(&format!("https://{i}.example"), 0);
+            ws.close_tab(id, i).unwrap();
+        }
+        let good = Settings {
+            archive_after_secs: None,
+            archive_limit: 10,
+            search_url: " https://www.google.com/search?q=%s ".into(),
+            sidebar_right: true,
+            ..Settings::default()
+        };
+        ws.update_settings(good.clone()).unwrap();
+        assert_eq!(ws.archive.len(), 10, "archive trimmed to the new limit");
+        assert_eq!(ws.archive[0].url, "https://19.example", "newest kept");
+        assert_eq!(ws.search_url("a b"), "https://www.google.com/search?q=a+b");
+        assert!(ws.settings.sidebar_right);
+
+        for bad in [
+            Settings {
+                archive_after_secs: Some(5),
+                ..good.clone()
+            },
+            Settings {
+                archive_limit: 3,
+                ..good.clone()
+            },
+            Settings {
+                search_url: "https://example.com/?q=".into(),
+                ..good.clone()
+            },
+            Settings {
+                search_url: "javascript:alert(%s)".into(),
+                ..good.clone()
+            },
+            Settings {
+                search_url: "https://e.com/?q=%s&r=%s".into(),
+                ..good.clone()
+            },
+        ] {
+            assert!(matches!(
+                ws.update_settings(bad),
+                Err(Error::InvalidSetting(_))
+            ));
+        }
+        assert!(
+            ws.settings.sidebar_right,
+            "rejected settings change nothing"
+        );
+    }
+
+    #[test]
+    fn old_sessions_without_new_settings_load_with_defaults() {
+        let json = r#"{"archive_after_secs":3600,"archive_limit":500,"new_tab_url":"about:blank"}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.archive_after_secs, Some(3600));
+        assert_eq!(s.search_url, Settings::default().search_url);
+        assert!(!s.sidebar_right);
     }
 
     #[test]

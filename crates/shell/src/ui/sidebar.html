@@ -121,11 +121,25 @@
   button:disabled { opacity: 0.4; cursor: default; background: none; }
 
   /* archive panel */
-  #archive-panel {
+  #archive-panel, #settings-panel {
     position: fixed; left: 0; right: 0; z-index: 35; display: none; flex-direction: column;
     background: color-mix(in srgb, var(--space) 35%, #0b0a12); border-top: 1px solid var(--line);
   }
-  #archive-panel.open { display: flex; }
+  #archive-panel.open, #settings-panel.open { display: flex; }
+  .set-body { flex: 1; overflow-y: auto; padding: 4px 12px 12px; }
+  .set-field { margin-bottom: 14px; }
+  .set-field > label { display: block; font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--fg-dim); margin-bottom: 5px; }
+  .set-field select, .set-field input[type=number], .set-field input[type=text] {
+    width: 100%; height: 28px; padding: 0 8px; font: inherit; color: var(--fg);
+    background: rgba(0, 0, 0, 0.25); border: 1px solid var(--line); border-radius: 6px; outline: none;
+  }
+  .set-field select option { background: #17151f; }
+  .set-field input:focus, .set-field select:focus { border-color: rgba(255, 255, 255, 0.5); }
+  .set-field .hint { font-size: 11px; color: var(--fg-dim); margin-top: 4px; }
+  .set-field .check { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+  #set-custom { margin-top: 6px; }
+  #set-error { color: #ff9592; font-size: 12px; min-height: 16px; }
+  .footer .gear { font-size: 15px; color: var(--fg-dim); }
   .ap-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; font-weight: 600; font-size: 14px; }
   .ap-head span { flex: 1; }
   .ap-head button { width: 26px; height: 26px; color: var(--fg-dim); }
@@ -217,11 +231,41 @@
   <div class="footer">
     <div class="spaces" id="spaces"></div>
     <button title="New space" id="new-space">+</button>
-    <button class="archived" id="archived" title="Search archived tabs in the command bar"></button>
+    <button class="archived" id="archived" title="Show archived tabs"></button>
+    <button class="gear" id="settings-btn" title="Settings">⚙</button>
   </div>
 <div id="drop-line"></div>
 <div id="popover"></div>
 <div id="menu"></div>
+<div id="settings-panel">
+  <div class="ap-head"><span>Settings</span><button id="set-close" title="Close (Esc)">×</button></div>
+  <div class="set-body">
+    <div class="set-field">
+      <label for="set-archive">ARCHIVE IDLE TABS AFTER</label>
+      <select id="set-archive">
+        <option value="3600">1 hour</option><option value="21600">6 hours</option>
+        <option value="43200">12 hours</option><option value="86400">1 day</option>
+        <option value="604800">1 week</option><option value="">Never</option>
+      </select>
+      <div class="hint">Applies to unpinned tabs you haven't looked at. Pinned tabs and favorites are never archived.</div>
+    </div>
+    <div class="set-field">
+      <label for="set-limit">KEEP UP TO</label>
+      <input type="number" id="set-limit" min="10" max="10000" step="10">
+      <div class="hint">archived tabs (10 – 10,000). The oldest are dropped first.</div>
+    </div>
+    <div class="set-field">
+      <label for="set-search">SEARCH ENGINE</label>
+      <select id="set-search"></select>
+      <input type="text" id="set-custom" placeholder="https://example.com/search?q=%s" spellcheck="false" hidden>
+    </div>
+    <div class="set-field">
+      <label>SIDEBAR</label>
+      <label class="check"><input type="checkbox" id="set-right"> Show on the right</label>
+    </div>
+    <div id="set-error"></div>
+  </div>
+</div>
 <div id="toast"></div>
 <div id="archive-panel">
   <div class="ap-head"><span>Archive</span><button id="ap-close" title="Close (Esc)">×</button></div>
@@ -707,6 +751,7 @@
 
   function openArchive() {
     closePopover();
+    sp.classList.remove("open");
     // Cover the tab list, leaving the command bar and the space switcher visible.
     ap.style.top = scroller.getBoundingClientRect().top + "px";
     ap.style.bottom = document.querySelector(".footer").offsetHeight + "px";
@@ -862,6 +907,78 @@
     else if (node) tabMenu(node, e.clientX, e.clientY);
   });
 
+  // ---- settings panel
+  const ENGINES = [
+    ["DuckDuckGo", "https://duckduckgo.com/?q=%s"],
+    ["Google", "https://www.google.com/search?q=%s"],
+    ["Bing", "https://www.bing.com/search?q=%s"],
+    ["Brave Search", "https://search.brave.com/search?q=%s"],
+    ["Startpage", "https://www.startpage.com/do/search?q=%s"],
+    ["Ecosia", "https://www.ecosia.org/search?q=%s"],
+    ["Kagi", "https://kagi.com/search?q=%s"],
+  ];
+  const sp = $("settings-panel"), setArchive = $("set-archive"), setLimit = $("set-limit"),
+    setSearch = $("set-search"), setCustom = $("set-custom"), setRight = $("set-right"), setError = $("set-error");
+  let settings = null;
+  setSearch.append(...ENGINES.map(([name, url]) => { const o = el("option", null, name); o.value = url; return o; }));
+  { const o = el("option", null, "Custom…"); o.value = "custom"; setSearch.append(o); }
+
+  function fillSettings(st) {
+    settings = st;
+    setError.textContent = "";
+    const after = st.archive_after_secs == null ? "" : String(st.archive_after_secs);
+    if (![...setArchive.options].some((o) => o.value === after)) {
+      const o = el("option", null, `${Math.round(st.archive_after_secs / 60)} minutes`);
+      o.value = after;
+      setArchive.append(o);
+    }
+    setArchive.value = after;
+    setLimit.value = st.archive_limit;
+    const known = ENGINES.some(([, url]) => url === st.search_url);
+    setSearch.value = known ? st.search_url : "custom";
+    setCustom.hidden = known;
+    if (!known) setCustom.value = st.search_url;
+    setRight.checked = st.sidebar_right;
+  }
+
+  function saveSettings() {
+    if (!settings) return;
+    const search = setSearch.value === "custom" ? setCustom.value.trim() : setSearch.value;
+    if (setSearch.value === "custom" && !search) return; // wait for a URL
+    send({ cmd: "settings_save", settings: {
+      ...settings,
+      archive_after_secs: setArchive.value === "" ? null : Number(setArchive.value),
+      archive_limit: Number(setLimit.value) || settings.archive_limit,
+      search_url: search,
+      sidebar_right: setRight.checked,
+    } });
+  }
+
+  setArchive.onchange = saveSettings;
+  setLimit.onchange = saveSettings;
+  setRight.onchange = saveSettings;
+  setSearch.onchange = () => {
+    const custom = setSearch.value === "custom";
+    setCustom.hidden = !custom;
+    if (custom) setCustom.focus(); else saveSettings();
+  };
+  setCustom.onchange = saveSettings;
+  setCustom.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSettings(); });
+
+  function openSettings() {
+    closePopover();
+    closeMenu();
+    closeArchive();
+    sp.style.top = scroller.getBoundingClientRect().top + "px";
+    sp.style.bottom = document.querySelector(".footer").offsetHeight + "px";
+    sp.classList.add("open");
+    send({ cmd: "settings_get" });
+  }
+  function closeSettings() { sp.classList.remove("open"); }
+  $("set-close").onclick = closeSettings;
+  $("settings-btn").onclick = () => (sp.classList.contains("open") ? closeSettings() : openSettings());
+  sp.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeSettings(); } });
+
   $("space-icon").onclick = spaceSettings;
   $("space-rename").onclick = editSpace;
   $("space-name").ondblclick = editSpace;
@@ -907,6 +1024,10 @@
     editFolder,
     editSpace,
     openArchive,
+    openSettings,
+    settings: fillSettings,
+    settingsError(msg) { setError.textContent = msg.replace(/^invalid setting: /, ""); },
+    toast,
     archive(items, now) { archiveItems = items; archiveNow = now; drawArchive(); },
     // Selects the text in a scratch box and asks Rust to run Chromium's copy
     // command on it (navigator.clipboard isn't available to a data: page).
