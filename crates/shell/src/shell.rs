@@ -350,6 +350,16 @@ enum SidebarMsg {
         icon: String,
         color: String,
     },
+    ArchiveList,
+    RestoreArchived {
+        index: usize,
+        url: String,
+    },
+    DeleteArchived {
+        index: usize,
+        url: String,
+    },
+    ClearArchive,
     Query {
         q: String,
     },
@@ -485,6 +495,28 @@ impl Shell {
                 }
                 Err(e) => eprintln!("quaoar: delete rejected: {e}"),
             },
+            SidebarMsg::ArchiveList => {
+                self.send_archive();
+                return;
+            }
+            SidebarMsg::RestoreArchived { index, url } => {
+                if let Some(i) = self.ws.find_archived(index, &url)
+                    && let Ok(id) = self.ws.restore_archived(i, t)
+                {
+                    self.show(id);
+                }
+                self.send_archive();
+            }
+            SidebarMsg::DeleteArchived { index, url } => {
+                if let Some(i) = self.ws.find_archived(index, &url) {
+                    drop(self.ws.delete_archived(i));
+                }
+                self.send_archive();
+            }
+            SidebarMsg::ClearArchive => {
+                self.ws.clear_archive();
+                self.send_archive();
+            }
             SidebarMsg::SpaceStyle { id, icon, color } => {
                 if let Err(e) = self.ws.set_space_style(SpaceId(id), &icon, &color) {
                     eprintln!("quaoar: style rejected: {e}");
@@ -593,6 +625,10 @@ impl Shell {
                     self.unload(id);
                 }
             }
+            "show-archive" => {
+                self.sidebar_js("quaoar.openArchive()");
+                return;
+            }
             "copy-url" => {
                 if let Some(tab) = active.and_then(|id| self.ws.tab(id).ok()) {
                     self.sidebar_js(&format!("quaoar.copy({})", json!(tab.url)));
@@ -625,6 +661,25 @@ impl Shell {
             _ => eprintln!("quaoar: action {name:?} is not implemented yet"),
         }
         self.render();
+    }
+
+    /// Sends the archive list to the sidebar's archive panel.
+    fn send_archive(&self) {
+        let items: Vec<Value> = self
+            .ws
+            .archive
+            .iter()
+            .map(|a| {
+                let space = self.ws.space(a.space).ok();
+                json!({
+                    "title": if a.title.is_empty() { &a.url } else { &a.title },
+                    "url": a.url,
+                    "at": a.archived_at,
+                    "space": space.map(|s| format!("{} {}", s.icon, s.name)),
+                })
+            })
+            .collect();
+        self.sidebar_js(&format!("quaoar.archive({}, {})", json!(items), now()));
     }
 
     /// Drops the web views of deleted tabs and shows something else if the

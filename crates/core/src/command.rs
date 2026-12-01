@@ -31,6 +31,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("copy-url", "Copy URL"),
     ("pin-tab", "Pin Tab"),
     ("archive-now", "Archive Idle Tabs"),
+    ("show-archive", "Show Archive"),
     ("devtools", "Open Developer Tools"),
     ("settings", "Settings"),
 ];

@@ -59,8 +59,8 @@ Shell features (planned):
 3. ~~**Spaces, pinning, folders, favorites**~~ — done, including sidebar drag and drop and
    renaming, deleting (tabs go to the archive) and a space icon/colour picker.
 4. ~~**Command bar**~~ — done.
-5. **Auto-archive + archive view** — auto-archive and restoring via the command bar done; a
-   dedicated archive list is still to do.
+5. ~~**Auto-archive + archive view**~~ — done: auto-archive, archive panel, restore via panel or
+   command bar.
 6. **Split view** — two tabs done; 3–4 tabs, vertical layout and resizing to do.
 7. **Peek window, profiles per space.**
 8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),

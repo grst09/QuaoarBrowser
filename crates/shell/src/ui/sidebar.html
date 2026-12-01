@@ -120,6 +120,28 @@
   button.danger.armed { background: #e5484d; color: #fff; }
   button:disabled { opacity: 0.4; cursor: default; background: none; }
 
+  /* archive panel */
+  #archive-panel {
+    position: fixed; left: 0; right: 0; z-index: 35; display: none; flex-direction: column;
+    background: color-mix(in srgb, var(--space) 35%, #0b0a12); border-top: 1px solid var(--line);
+  }
+  #archive-panel.open { display: flex; }
+  .ap-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; font-weight: 600; font-size: 14px; }
+  .ap-head span { flex: 1; }
+  .ap-head button { width: 26px; height: 26px; color: var(--fg-dim); }
+  #archive-panel .pop-input { margin: 0 10px 6px; flex: none; }
+  #ap-list { flex: 1; overflow-y: auto; padding: 0 6px; }
+  .ap-item { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 8px; border-radius: 8px; cursor: pointer; }
+  .ap-item:hover { background: var(--hover); }
+  .ap-item .txt { flex: 1; min-width: 0; }
+  .ap-item .t, .ap-item .s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ap-item .s { font-size: 11px; color: var(--fg-dim); }
+  .ap-item button { display: none; width: 22px; height: 22px; color: var(--fg-dim); flex: none; }
+  .ap-item:hover button { display: block; }
+  .ap-empty { padding: 20px 10px; text-align: center; color: var(--fg-dim); font-size: 12px; }
+  .ap-foot { display: flex; justify-content: flex-end; padding: 8px 10px; border-top: 1px solid var(--line); }
+  .ap-foot button { padding: 5px 10px; background: rgba(255, 255, 255, 0.08); }
+
   /* drag and drop */
   .favorites.empty { display: none; }
   /* Empty drop zones keep their size so nothing shifts when a drag starts. */
@@ -181,6 +203,12 @@
   </div>
 <div id="drop-line"></div>
 <div id="popover"></div>
+<div id="archive-panel">
+  <div class="ap-head"><span>Archive</span><button id="ap-close" title="Close (Esc)">×</button></div>
+  <input class="pop-input" id="ap-filter" placeholder="Filter archived tabs" spellcheck="false">
+  <div id="ap-list"></div>
+  <div class="ap-foot"><button class="danger" id="ap-clear">Clear all</button></div>
+</div>
 <div id="ghost"></div>
 <script>
 (() => {
@@ -292,7 +320,7 @@
   $("new-tab").onclick = () => q.focus();
   $("new-space").onclick = () => send({ cmd: "new_space" });
   $("new-folder").onclick = () => send({ cmd: "new_folder" });
-  $("archived").onclick = () => q.focus();
+  $("archived").onclick = () => openArchive();
 
   // ---- drag and drop
   // Pointer-driven (not HTML5 drag and drop) so dragging stays inside the
@@ -623,6 +651,68 @@
     });
   }
 
+  // ---- archive panel
+  const ap = $("archive-panel"), apList = $("ap-list"), apFilter = $("ap-filter"), apClear = $("ap-clear");
+  let archiveItems = [], archiveNow = 0;
+
+  function ago(secs) {
+    const d = Math.max(0, archiveNow - secs);
+    if (d < 60) return "just now";
+    if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+    if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+    return `${Math.floor(d / 86400)} d ago`;
+  }
+
+  function drawArchive() {
+    const f = apFilter.value.trim().toLowerCase();
+    const rows = [];
+    archiveItems.forEach((a, index) => {
+      if (f && !(a.title.toLowerCase().includes(f) || a.url.toLowerCase().includes(f))) return;
+      const row = el("div", "ap-item");
+      row.title = a.url;
+      const txt = el("div", "txt");
+      txt.append(el("div", "t", a.title), el("div", "s", [a.space, ago(a.at)].filter(Boolean).join(" · ")));
+      const del = el("button", null, "×");
+      del.title = "Remove from archive";
+      del.onclick = (e) => { e.stopPropagation(); send({ cmd: "delete_archived", index, url: a.url }); };
+      row.append(icon({ title: a.title, url: a.url }), txt, del);
+      row.onclick = () => { closeArchive(); send({ cmd: "restore_archived", index, url: a.url }); };
+      rows.push(row);
+    });
+    if (!rows.length) rows.push(el("div", "ap-empty", archiveItems.length ? "No matches" : "Nothing archived yet. Closed tabs and tabs left idle end up here."));
+    apList.replaceChildren(...rows);
+    apClear.disabled = !archiveItems.length;
+  }
+
+  function openArchive() {
+    closePopover();
+    // Cover the tab list, leaving the command bar and the space switcher visible.
+    ap.style.top = scroller.getBoundingClientRect().top + "px";
+    ap.style.bottom = document.querySelector(".footer").offsetHeight + "px";
+    ap.classList.add("open");
+    apFilter.value = "";
+    apClear.classList.remove("armed");
+    apClear.textContent = "Clear all";
+    send({ cmd: "archive_list" });
+    apFilter.focus();
+  }
+  function closeArchive() { ap.classList.remove("open"); }
+
+  $("ap-close").onclick = closeArchive;
+  apFilter.addEventListener("input", drawArchive);
+  ap.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeArchive(); } });
+  apClear.onclick = () => {
+    if (!apClear.classList.contains("armed")) {
+      apClear.classList.add("armed");
+      const n = archiveItems.length;
+      apClear.textContent = n === 1 ? "Delete 1 tab" : `Delete all ${n} tabs`;
+      return;
+    }
+    apClear.classList.remove("armed");
+    apClear.textContent = "Clear all";
+    send({ cmd: "clear_archive" });
+  };
+
   $("space-icon").onclick = spaceSettings;
   $("space-rename").onclick = editSpace;
   $("space-name").ondblclick = editSpace;
@@ -660,6 +750,8 @@
     focusCommand() { q.focus(); q.select(); },
     editFolder,
     editSpace,
+    openArchive,
+    archive(items, now) { archiveItems = items; archiveNow = now; drawArchive(); },
     copy(text) { navigator.clipboard.writeText(text).catch(() => {}); },
   };
   send({ cmd: "ready" });

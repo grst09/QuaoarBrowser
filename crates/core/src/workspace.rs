@@ -513,6 +513,28 @@ impl Workspace {
         Ok(id)
     }
 
+    /// Removes one archived tab for good.
+    pub fn delete_archived(&mut self, index: usize) -> Result<ArchivedTab> {
+        if index >= self.archive.len() {
+            return Err(Error::NoSuchArchived(index));
+        }
+        Ok(self.archive.remove(index))
+    }
+
+    pub fn clear_archive(&mut self) {
+        self.archive.clear();
+    }
+
+    /// Index of an archived tab, checked against its URL. The sidebar sends
+    /// both, so an entry that shifted (e.g. auto-archive added one in front of
+    /// it) is still found.
+    pub fn find_archived(&self, index: usize, url: &str) -> Option<usize> {
+        match self.archive.get(index) {
+            Some(a) if a.url == url => Some(index),
+            _ => self.archive.iter().position(|a| a.url == url),
+        }
+    }
+
     fn push_archive(&mut self, tab: &Tab, space: SpaceId, now: Timestamp) {
         if tab.url.is_empty() || tab.url == "about:blank" {
             return;
@@ -1025,6 +1047,33 @@ mod tests {
             ws.set_space_style(SpaceId(99), "🚀", "#000000"),
             Err(Error::NoSuchSpace(SpaceId(99)))
         );
+    }
+
+    #[test]
+    fn archive_entries_can_be_found_deleted_and_cleared() {
+        let mut ws = Workspace::new();
+        for (i, url) in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = ws.open_tab(url, 0);
+            ws.close_tab(id, i as u64).unwrap();
+        }
+        // Newest first: c, b, a.
+        assert_eq!(ws.find_archived(1, "https://b.example"), Some(1));
+        // Shifted entry is found by URL; a missing one is not found.
+        assert_eq!(ws.find_archived(0, "https://a.example"), Some(2));
+        assert_eq!(ws.find_archived(0, "https://gone.example"), None);
+
+        assert_eq!(ws.delete_archived(1).unwrap().url, "https://b.example");
+        assert_eq!(ws.archive.len(), 2);
+        assert_eq!(ws.delete_archived(5), Err(Error::NoSuchArchived(5)));
+        ws.clear_archive();
+        assert!(ws.archive.is_empty());
     }
 
     #[test]
