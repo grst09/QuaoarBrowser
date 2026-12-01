@@ -554,8 +554,12 @@ impl Workspace {
     // ----------------------------------------------------------------- split
 
     pub fn create_split(&mut self, tabs: &[TabId], orientation: SplitOrientation) -> Result<usize> {
-        let mut uniq = tabs.to_vec();
-        uniq.dedup();
+        let mut uniq = Vec::with_capacity(tabs.len());
+        for &t in tabs {
+            if !uniq.contains(&t) {
+                uniq.push(t);
+            }
+        }
         if !(SplitView::MIN_TABS..=SplitView::MAX_TABS).contains(&uniq.len())
             || uniq.len() != tabs.len()
         {
@@ -577,6 +581,60 @@ impl Workspace {
 
     pub fn split_containing(&self, id: TabId) -> Option<&SplitView> {
         self.splits.iter().find(|s| s.tabs.contains(&id))
+    }
+
+    /// Adds `other` next to `anchor`: joins `anchor`'s split if it has one
+    /// (up to [`SplitView::MAX_TABS`]), otherwise makes a new side-by-side split.
+    pub fn add_to_split(&mut self, anchor: TabId, other: TabId) -> Result<()> {
+        if anchor == other {
+            return Err(Error::InvalidSplit);
+        }
+        self.tab(anchor)?;
+        self.tab(other)?;
+        let Some(i) = self.splits.iter().position(|s| s.tabs.contains(&anchor)) else {
+            self.create_split(&[anchor, other], SplitOrientation::Horizontal)?;
+            return Ok(());
+        };
+        if self.splits[i].tabs.contains(&other) {
+            return Ok(());
+        }
+        if self.splits[i].tabs.len() >= SplitView::MAX_TABS {
+            return Err(Error::InvalidSplit);
+        }
+        // Leaving another split may dissolve it and shift indices: look again.
+        self.remove_from_splits(other);
+        let split = self
+            .splits
+            .iter_mut()
+            .find(|s| s.tabs.contains(&anchor))
+            .expect("anchor's split survives");
+        let at = split
+            .tabs
+            .iter()
+            .position(|&t| t == anchor)
+            .expect("in split")
+            + 1;
+        split.tabs.insert(at, other);
+        Ok(())
+    }
+
+    /// Takes a tab out of its split; a split left with one tab dissolves.
+    pub fn leave_split(&mut self, id: TabId) {
+        self.remove_from_splits(id);
+    }
+
+    pub fn set_split_orientation(
+        &mut self,
+        id: TabId,
+        orientation: SplitOrientation,
+    ) -> Result<()> {
+        let split = self
+            .splits
+            .iter_mut()
+            .find(|s| s.tabs.contains(&id))
+            .ok_or(Error::InvalidSplit)?;
+        split.orientation = orientation;
+        Ok(())
     }
 
     pub fn dissolve_split(&mut self, id: TabId) {
@@ -1074,6 +1132,59 @@ mod tests {
         assert_eq!(ws.delete_archived(5), Err(Error::NoSuchArchived(5)));
         ws.clear_archive();
         assert!(ws.archive.is_empty());
+    }
+
+    #[test]
+    fn splits_grow_to_four_and_shrink() {
+        let mut ws = Workspace::new();
+        let t: Vec<TabId> = (0..6)
+            .map(|i| ws.open_tab(&format!("https://{i}.example"), 0))
+            .collect();
+        assert_eq!(
+            ws.create_split(&[t[0], t[1], t[0]], SplitOrientation::Horizontal),
+            Err(Error::InvalidSplit),
+            "non-adjacent duplicates are refused too"
+        );
+
+        ws.add_to_split(t[0], t[1]).unwrap();
+        ws.add_to_split(t[0], t[2]).unwrap(); // lands right after the anchor
+        ws.add_to_split(t[2], t[3]).unwrap();
+        assert_eq!(
+            ws.split_containing(t[0]).unwrap().tabs,
+            vec![t[0], t[2], t[3], t[1]]
+        );
+        assert_eq!(
+            ws.add_to_split(t[0], t[4]),
+            Err(Error::InvalidSplit),
+            "max 4"
+        );
+        ws.add_to_split(t[0], t[1]).unwrap(); // already there: no-op
+        assert_eq!(ws.add_to_split(t[0], t[0]), Err(Error::InvalidSplit));
+
+        ws.set_split_orientation(t[3], SplitOrientation::Vertical)
+            .unwrap();
+        assert_eq!(
+            ws.split_containing(t[0]).unwrap().orientation,
+            SplitOrientation::Vertical
+        );
+        assert_eq!(
+            ws.set_split_orientation(t[5], SplitOrientation::Vertical),
+            Err(Error::InvalidSplit)
+        );
+
+        // Pulling a tab from a two-tab split into another dissolves the first.
+        ws.add_to_split(t[4], t[5]).unwrap();
+        ws.leave_split(t[1]);
+        ws.leave_split(t[2]);
+        ws.add_to_split(t[0], t[5]).unwrap();
+        assert_eq!(ws.splits.len(), 1);
+        assert_eq!(
+            ws.split_containing(t[0]).unwrap().tabs,
+            vec![t[0], t[5], t[3]]
+        );
+        ws.leave_split(t[0]);
+        ws.leave_split(t[5]);
+        assert!(ws.splits.is_empty());
     }
 
     #[test]

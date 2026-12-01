@@ -28,6 +28,8 @@ const ACTIONS: &[(&str, &str)] = &[
     ("new-space", "New Space"),
     ("toggle-sidebar", "Toggle Sidebar"),
     ("split-view", "Add Split View"),
+    ("split-direction", "Flip Split Direction"),
+    ("unsplit", "Close Split View"),
     ("copy-url", "Copy URL"),
     ("pin-tab", "Pin Tab"),
     ("archive-now", "Archive Idle Tabs"),

@@ -61,7 +61,7 @@ Shell features (planned):
 4. ~~**Command bar**~~ — done.
 5. ~~**Auto-archive + archive view**~~ — done: auto-archive, archive panel, restore via panel or
    command bar.
-6. **Split view** — two tabs done; 3–4 tabs, vertical layout and resizing to do.
+6. ~~**Split view**~~ — done: up to 4 tabs, side by side or stacked. Still to do: drag to resize panes.
 7. **Peek window, profiles per space.**
 8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),
    AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.

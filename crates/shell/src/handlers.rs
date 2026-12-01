@@ -99,7 +99,17 @@ wrap_browser_view_delegate! {
 wrap_browser_view_delegate! {
     pub struct TabViewDelegate {}
 
-    impl ViewDelegate {}
+    // Small preferred/minimum sizes so split panes share the space evenly
+    // through their layout flex instead of overflowing.
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: 100, height: 100 }
+        }
+
+        fn minimum_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: 80, height: 60 }
+        }
+    }
 
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
@@ -170,6 +180,22 @@ wrap_client! {
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(ShortcutKeyboardHandler::new())
+        }
+
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(TabFocusHandler::new(self.tab))
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct TabFocusHandler {
+        tab: TabId,
+    }
+
+    impl FocusHandler {
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            shell::on_tab_focused(self.tab);
         }
     }
 }

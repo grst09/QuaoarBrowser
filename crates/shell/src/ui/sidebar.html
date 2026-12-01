@@ -179,7 +179,9 @@
     <button title="Forward (Ctrl+])" data-action="forward">›</button>
     <button title="Reload (Ctrl+R)" data-action="reload">⟳</button>
     <span class="grow"></span>
-    <button title="Split view" data-action="split-view">◫</button>
+    <button title="Flip split direction" data-action="split-direction" id="split-dir" hidden>⇅</button>
+    <button title="Close split view" data-action="unsplit" id="split-close" hidden>⊟</button>
+    <button title="Add a tab to split view" data-action="split-view" id="split-add">◫</button>
     <button title="Hide sidebar (Ctrl+S)" data-action="toggle-sidebar">⇤</button>
   </div>
   <div class="command">
@@ -247,7 +249,8 @@
       b.onclick = (e) => { e.stopPropagation(); send(msg); };
       acts.append(b);
     };
-    if (!tab.active) act("◫", "Open in split view", { cmd: "split", id: tab.id });
+    if (tab.beside) act("⊟", "Remove from split view", { cmd: "leave_split", id: tab.id });
+    else if (!tab.active) act("◫", "Open in split view", { cmd: "split", id: tab.id });
     if (pinned) act("↓", "Unpin", { cmd: "unpin", id: tab.id });
     else {
       act("★", "Add to favorites", { cmd: "favorite", id: tab.id });
@@ -745,6 +748,12 @@
       }));
       $("archived").textContent = m.archived ? `${m.archived} archived` : "";
       if (popover.refresh) popover.refresh();
+      const sp = m.split;
+      $("split-dir").hidden = $("split-close").hidden = !sp;
+      if (sp) $("split-dir").textContent = sp.vertical ? "⇆" : "⇅";
+      $("split-dir").title = sp && sp.vertical ? "Show side by side" : "Stack top and bottom";
+      $("split-add").disabled = !!sp && sp.count >= 4;
+      $("split-add").title = $("split-add").disabled ? "A split holds up to 4 tabs" : "Add a tab to split view";
     },
     results(list) { items = list; sel = 0; showResults(); },
     focusCommand() { q.focus(); q.select(); },

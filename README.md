@@ -27,7 +27,8 @@ What works today:
 - Command bar (`Ctrl/Cmd+T` or `Ctrl/Cmd+L`): fuzzy search over tabs, spaces, archived tabs and
   actions; otherwise opens the URL or searches the web
 - Spaces with their own colour, `Ctrl/Cmd+1…9` to switch
-- Split view of two tabs
+- Split view of up to 4 tabs, side by side or stacked; add (◫), remove (⊟ on a tab), flip (⇅) or
+  close it; clicking into a pane makes it the active tab
 - Links that open new windows become tabs
 - Unpinned tabs idle for 12 h are archived; closing a tab archives it; closing a pinned tab unloads it
 - Archive panel (click "N archived" or "Show Archive" in the command bar): filter, restore, remove or clear

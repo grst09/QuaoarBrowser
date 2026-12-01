@@ -227,6 +227,22 @@ pub fn on_title_change(tab: TabId, title: &str) {
     });
 }
 
+/// A page in a split got keyboard/mouse focus: make it the active tab so the
+/// sidebar and shortcuts follow the pane being used.
+pub fn on_tab_focused(tab: TabId) {
+    with(|s| {
+        if s.ws.active_tab != Some(tab)
+            && s.shown.contains(&tab)
+            && s.ws.activate_tab(tab, now()).is_ok()
+        {
+            if let Some(title) = s.ws.tab(tab).ok().map(|t| t.display_title().to_string()) {
+                s.set_window_title(&title);
+            }
+            s.render();
+        }
+    });
+}
+
 pub fn on_favicon(tab: TabId, url: Option<String>) {
     with(|s| {
         if s.ws.set_favicon(tab, url).is_ok() {
@@ -360,6 +376,9 @@ enum SidebarMsg {
         url: String,
     },
     ClearArchive,
+    LeaveSplit {
+        id: u64,
+    },
     Query {
         q: String,
     },
@@ -513,6 +532,7 @@ impl Shell {
                 }
                 self.send_archive();
             }
+            SidebarMsg::LeaveSplit { id } => self.leave_split(TabId(id)),
             SidebarMsg::ClearArchive => {
                 self.ws.clear_archive();
                 self.send_archive();
@@ -606,15 +626,38 @@ impl Shell {
             "toggle-sidebar" => self.toggle_sidebar(),
             "new-space" => return self.handle(SidebarMsg::NewSpace),
             "split-view" => {
-                // Split the active tab with the most recently used other tab.
+                // Add the most recently used tab that isn't already alongside.
+                let beside: Vec<TabId> = active
+                    .and_then(|id| self.ws.split_containing(id))
+                    .map(|s| s.tabs.clone())
+                    .unwrap_or_default();
                 let other = self
                     .ws
                     .all_tabs()
-                    .filter(|t| Some(t.id) != active)
+                    .filter(|t| Some(t.id) != active && !beside.contains(&t.id))
                     .max_by_key(|t| t.last_active)
                     .map(|t| t.id);
                 if let Some(other) = other {
                     self.split_with(other);
+                }
+            }
+            "unsplit" => {
+                if let Some(id) = active {
+                    self.ws.dissolve_split(id);
+                    self.show(id);
+                }
+                return;
+            }
+            "split-direction" => {
+                if let Some(id) = active
+                    && let Some(split) = self.ws.split_containing(id)
+                {
+                    let flipped = match split.orientation {
+                        SplitOrientation::Horizontal => SplitOrientation::Vertical,
+                        SplitOrientation::Vertical => SplitOrientation::Horizontal,
+                    };
+                    drop(self.ws.set_split_orientation(id, flipped));
+                    self.place_views();
                 }
             }
             "archive-now" => {
@@ -819,18 +862,21 @@ impl Shell {
         }
     }
 
+    /// Adds `other` to the active tab's split (making one if needed).
     fn split_with(&mut self, other: TabId) {
         let Some(active) = self.ws.active_tab else {
             return;
         };
-        if active == other {
-            return;
+        match self.ws.add_to_split(active, other) {
+            Ok(()) => self.show(active),
+            Err(e) => eprintln!("quaoar: split refused: {e}"),
         }
-        if self
-            .ws
-            .create_split(&[active, other], SplitOrientation::Horizontal)
-            .is_ok()
-        {
+    }
+
+    /// Takes a tab out of its split and shows the active tab's remaining layout.
+    fn leave_split(&mut self, id: TabId) {
+        self.ws.leave_split(id);
+        if let Some(active) = self.ws.active_tab {
             self.show(active);
         }
     }
@@ -865,6 +911,11 @@ impl Shell {
     /// Pushes the current workspace to the sidebar and saves the session.
     fn render(&mut self) {
         let ws = &self.ws;
+        let active_split: Vec<TabId> = ws
+            .active_tab
+            .and_then(|id| ws.split_containing(id))
+            .map(|s| s.tabs.clone())
+            .unwrap_or_default();
         let tab = |t: &Tab| {
             json!({
                 "id": t.id.0,
@@ -874,6 +925,7 @@ impl Shell {
                 "loaded": self.views.contains_key(&t.id),
                 "active": ws.active_tab == Some(t.id),
                 "split": ws.split_containing(t.id).is_some(),
+                "beside": active_split.contains(&t.id),
             })
         };
         fn node(n: &Node, tab: &dyn Fn(&Tab) -> Value) -> Value {
@@ -905,6 +957,10 @@ impl Shell {
             "pinned": space.pinned.iter().map(|n| node(n, &tab)).collect::<Vec<_>>(),
             "today": space.today.iter().map(tab).collect::<Vec<_>>(),
             "archived": ws.archive.len(),
+            "split": ws.active_tab.and_then(|id| ws.split_containing(id)).map(|s| json!({
+                "count": s.tabs.len(),
+                "vertical": s.orientation == SplitOrientation::Vertical,
+            })),
         });
         self.sidebar_js(&format!("window.quaoar && quaoar.render({model})"));
         self.save();
