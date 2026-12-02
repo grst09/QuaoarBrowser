@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Quaoar
+GenericName=Web Browser
+Comment=A sidebar-first web browser
+Exec=quaoar %U
+Icon=quaoar
+Terminal=false
+StartupNotify=true
+StartupWMClass=quaoar
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=browser;web;internet;

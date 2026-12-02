@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7a63de"/>
+      <stop offset="1" stop-color="#241a4f"/>
+    </linearGradient>
+    <radialGradient id="planet" cx="0.36" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#ffd9b8"/>
+      <stop offset="0.45" stop-color="#f08a6c"/>
+      <stop offset="1" stop-color="#8c3a5c"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.35"/>
+    </linearGradient>
+    <clipPath id="front"><rect x="0" y="512" width="1024" height="512"/></clipPath>
+    <clipPath id="back"><rect x="0" y="0" width="1024" height="512"/></clipPath>
+  </defs>
+  <!-- macOS-style rounded square with a small margin -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <g transform="rotate(-18 512 512)">
+    <!-- far half of the ring, behind the planet -->
+    <ellipse cx="512" cy="512" rx="330" ry="92" fill="none" stroke="url(#ring)" stroke-width="30" clip-path="url(#back)"/>
+    <circle cx="512" cy="512" r="210" fill="url(#planet)"/>
+    <!-- near half of the ring, in front -->
+    <ellipse cx="512" cy="512" rx="330" ry="92" fill="none" stroke="url(#ring)" stroke-width="30" clip-path="url(#front)"/>
+  </g>
+  <circle cx="250" cy="250" r="12" fill="#fff" opacity="0.8"/>
+  <circle cx="790" cy="300" r="8" fill="#fff" opacity="0.6"/>
+  <circle cx="300" cy="790" r="7" fill="#fff" opacity="0.5"/>
+</svg>

@@ -83,5 +83,25 @@ The first build of the app downloads Chromium (CEF) binaries, about 2 GB unpacke
 `scripts/run.sh --url=https://example.com`. Data is stored in `~/.local/share/quaoar`
 (`~/Library/Application Support/Quaoar` on macOS).
 
-On macOS the app must be run from an `.app` bundle with its helper processes; use
-`cef`'s `bundle-cef-app` tool (see `docs/PLAN.md`, milestone 8).
+On macOS the app must run from its `.app` bundle (it needs its helper processes), so use
+`scripts/package-macos.sh` below and open `target/package/Quaoar.app`.
+
+## Packaging
+
+| Platform | Command | Output in `target/package/` |
+|----------|---------|-----------------------------|
+| Linux | `scripts/package-linux.sh` | `quaoar-<ver>-linux-<arch>.tar.gz` (portable), `quaoar_<ver>_<arch>.deb`, `Quaoar-<ver>-<arch>.AppImage` |
+| macOS | `scripts/package-macos.sh` | `Quaoar.app`, `Quaoar-<ver>-macos-<arch>.dmg` |
+
+- **`.deb`** installs to `/opt/quaoar` with a `quaoar` command, a desktop entry (it can be set as
+  the default browser) and icons. It sets up Chromium's setuid sandbox helper, so the sandbox also
+  works on Ubuntu 24.04+. Install with `sudo apt install ./quaoar_*.deb`.
+- **AppImage** needs `appimagetool`, which the script downloads once (skip with `NO_APPIMAGE=1`).
+- **macOS** needs Xcode command line tools. Without signing settings the app is signed ad hoc:
+  it runs on the Mac that built it; elsewhere, right-click → Open the first time. For distribution
+  set `MACOS_SIGN_IDENTITY` (Developer ID) and optionally `NOTARY_PROFILE` to notarize.
+- Opening Quaoar while it's already running (e.g. a link from another app) opens the link in a
+  new tab of the running window.
+
+GitHub Actions (`.github/workflows/package.yml`) builds and launch-tests the Linux packages and
+the macOS app on every push, and attaches them to a GitHub release for `v*` tags.

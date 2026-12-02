@@ -59,19 +59,28 @@ fn main() {
         cache_path: CefString::from(data_dir.join("profile").to_string_lossy().as_ref()),
         ..Default::default()
     };
-    assert_eq!(
-        initialize(
-            Some(args.as_main_args()),
-            Some(&settings),
-            Some(&mut app),
-            std::ptr::null_mut(),
-        ),
-        1,
-        "failed to initialize CEF"
-    );
+    if initialize(
+        Some(args.as_main_args()),
+        Some(&settings),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    ) != 1
+    {
+        // Already running with this profile: CEF passed our command line
+        // (e.g. a link to open) to that instance. A normal, quiet exit.
+        const PROCESS_NOTIFIED: i32 = 24; // CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED
+        let code = get_exit_code();
+        if code == PROCESS_NOTIFIED {
+            std::process::exit(0);
+        }
+        eprintln!("quaoar: failed to start Chromium (CEF exit code {code})");
+        std::process::exit(if code == 0 { 1 } else { code });
+    }
 
     #[cfg(target_os = "macos")]
     let _delegate = mac::setup_app_delegate();
+    #[cfg(target_os = "macos")]
+    mac::setup_main_menu();
 
     run_message_loop();
     shell::save_session();

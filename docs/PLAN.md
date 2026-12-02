@@ -64,8 +64,9 @@ Shell features (planned):
 6. ~~**Split view**~~ — done: up to 4 tabs, side by side or stacked. Still to do: drag to resize panes.
 7. ~~**Peek window, profiles per space**~~ — done. Peek keyboard input needs a window manager
    on Linux (every desktop has one; bare X servers used for testing don't).
-8. **Packaging** — macOS `.app` (via `cef`'s `bundle-cef-app`, verify the macOS code path),
-   AppImage/`.deb`, Windows (needs the sandbox/bootstrap setup from `cef-rs`), signing.
+8. ~~**Packaging**~~ — Linux (.tar.gz, .deb, AppImage) and macOS (.app, .dmg) done, built and
+   launch-tested in CI. Still to do: Windows (needs the sandbox/bootstrap setup from `cef-rs`),
+   auto-update.
 
 Also open: the Chromium sandbox on macOS and Windows (on for Linux), resizing split panes by
 dragging, and asking pages with unsaved changes before quitting the app (closing a tab asks;

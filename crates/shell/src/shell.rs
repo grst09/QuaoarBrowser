@@ -348,6 +348,20 @@ pub fn on_favicon(tab: TabId, url: Option<String>) {
 }
 
 /// A page asked for a popup or new window: open it as a tab instead.
+/// Quaoar was started again while running: open its link (if any) in a
+/// new tab and bring the window to the front.
+pub fn relaunched(url: Option<String>) {
+    with(|s| {
+        if let Some(url) = url {
+            s.open_url(&url);
+        }
+        if let Some(window) = &s.window {
+            window.show();
+            window.activate();
+        }
+    });
+}
+
 /// A page asked for a popup or new window. Links from pinned tabs and
 /// favorites open in a peek; everything else becomes a regular tab.
 pub fn open_popup(from: Option<TabId>, url: &str) {

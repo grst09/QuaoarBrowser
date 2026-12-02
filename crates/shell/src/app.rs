@@ -32,10 +32,35 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
-            let url = command_line_get_global()
-                .map(|cmd| CefString::from(&cmd.switch_value(Some(&CefString::from("url")))).to_string())
-                .filter(|u| !u.is_empty());
+            let url = command_line_get_global().and_then(|cmd| url_from(&cmd));
             shell::start(url);
         }
+
+        /// Quaoar was launched again (e.g. a link clicked in another app)
+        /// while already running with the same profile: open the link here
+        /// instead of starting a second browser on the same profile.
+        fn on_already_running_app_relaunch(
+            &self,
+            command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            let url = command_line.and_then(|cmd| url_from(cmd));
+            shell::relaunched(url);
+            1
+        }
     }
+}
+
+/// The page to open: `--url=…`, or the first plain argument (how desktop
+/// environments pass links: `quaoar https://example.com`).
+fn url_from(cmd: &CommandLine) -> Option<String> {
+    let switch = CefString::from(&cmd.switch_value(Some(&CefString::from("url")))).to_string();
+    if !switch.is_empty() {
+        return Some(switch);
+    }
+    let mut args = CefStringList::new();
+    cmd.arguments(Some(&mut args));
+    args.into_iter()
+        .map(|a| a.trim().to_string())
+        .find(|a| !a.is_empty())
 }

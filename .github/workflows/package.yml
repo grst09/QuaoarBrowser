@@ -1,0 +1,99 @@
+name: Package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/cef
+            ~/.cargo/registry
+            target
+          key: linux-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev xvfb openbox imagemagick
+      - name: Tests
+        run: cargo test
+      - name: Package (.tar.gz, .deb, AppImage)
+        run: scripts/package-linux.sh
+      - name: Install the .deb and launch it
+        run: |
+          sudo apt-get install -y ./target/package/quaoar_*.deb
+          Xvfb :99 -screen 0 1400x900x24 & sleep 1
+          DISPLAY=:99 openbox & sleep 1
+          DISPLAY=:99 quaoar "data:text/html,<title>Smoke test</title><h1 style='font:40px sans-serif'>Quaoar is running</h1>" > run.log 2>&1 &
+          sleep 20
+          DISPLAY=:99 import -window root target/package/screenshot-linux.png
+          pgrep -f /opt/quaoar/quaoar > /dev/null || { echo "Quaoar exited"; cat run.log; exit 1; }
+          grep -i "running without chromium's sandbox" run.log && echo "::warning::sandbox off" || echo "sandbox on"
+          pkill -f /opt/quaoar/quaoar || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quaoar-linux
+          path: |
+            target/package/*.tar.gz
+            target/package/*.deb
+            target/package/*.AppImage
+            target/package/screenshot-linux.png
+
+  macos:
+    runs-on: macos-14 # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/cef
+            ~/.cargo/registry
+            target
+          key: macos-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - name: Tests
+        run: cargo test
+      - name: Package (Quaoar.app, .dmg)
+        run: scripts/package-macos.sh
+      - name: Launch the app
+        run: |
+          ./target/package/Quaoar.app/Contents/MacOS/Quaoar "data:text/html,<title>Smoke test</title><h1 style='font:40px sans-serif'>Quaoar is running</h1>" > run.log 2>&1 &
+          sleep 25
+          screencapture -x target/package/screenshot-macos.png || true
+          pgrep -f Quaoar.app/Contents/MacOS/Quaoar > /dev/null || { echo "Quaoar exited"; cat run.log; exit 1; }
+          pgrep -fl "Quaoar Helper" || { echo "no helper processes"; cat run.log; exit 1; }
+          pkill -f Quaoar.app || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quaoar-macos
+          path: |
+            target/package/*.dmg
+            target/package/screenshot-macos.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/quaoar-linux/*.tar.gz
+            dist/quaoar-linux/*.deb
+            dist/quaoar-linux/*.AppImage
+            dist/quaoar-macos/*.dmg

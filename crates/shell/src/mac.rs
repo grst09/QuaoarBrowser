@@ -109,6 +109,78 @@ pub fn setup_application() {
     assert!(NSApp(mtm).isKindOfClass(QuaoarApplication::class()));
 }
 
+/// The menu bar. Besides Quit, it's what makes Cmd+C/V/X/A/Z work in text
+/// fields: macOS delivers those through menu items to the first responder
+/// (Chromium's view), so without an Edit menu they do nothing.
+pub fn setup_main_menu() {
+    use objc2::sel;
+    use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+
+    let mtm = MainThreadMarker::new().expect("not on the main thread");
+    let item = |title: &str, action: Option<objc2::runtime::Sel>, key: &str| unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    };
+    let submenu = |title: &str, items: Vec<Retained<NSMenuItem>>| {
+        let menu = NSMenu::new(mtm);
+        menu.setTitle(&NSString::from_str(title));
+        for i in &items {
+            menu.addItem(i);
+        }
+        let holder = item(title, None, "");
+        holder.setSubmenu(Some(&menu));
+        holder
+    };
+
+    let hide_others = item("Hide Others", Some(sel!(hideOtherApplications:)), "h");
+    hide_others.setKeyEquivalentModifierMask(
+        NSEventModifierFlags::Option | NSEventModifierFlags::Command,
+    );
+    let app_menu = submenu(
+        "Quaoar",
+        vec![
+            item("About Quaoar", Some(sel!(orderFrontStandardAboutPanel:)), ""),
+            NSMenuItem::separatorItem(mtm),
+            item("Hide Quaoar", Some(sel!(hide:)), "h"),
+            hide_others,
+            item("Show All", Some(sel!(unhideAllApplications:)), ""),
+            NSMenuItem::separatorItem(mtm),
+            item("Quit Quaoar", Some(sel!(terminate:)), "q"),
+        ],
+    );
+    // Uppercase key equivalents imply Shift (Cmd+Shift+Z).
+    let edit_menu = submenu(
+        "Edit",
+        vec![
+            item("Undo", Some(sel!(undo:)), "z"),
+            item("Redo", Some(sel!(redo:)), "Z"),
+            NSMenuItem::separatorItem(mtm),
+            item("Cut", Some(sel!(cut:)), "x"),
+            item("Copy", Some(sel!(copy:)), "c"),
+            item("Paste", Some(sel!(paste:)), "v"),
+            item("Select All", Some(sel!(selectAll:)), "a"),
+        ],
+    );
+    let window_menu = submenu(
+        "Window",
+        vec![
+            item("Minimize", Some(sel!(performMiniaturize:)), "m"),
+            item("Zoom", Some(sel!(performZoom:)), ""),
+        ],
+    );
+
+    let bar = NSMenu::new(mtm);
+    bar.addItem(&app_menu);
+    bar.addItem(&edit_menu);
+    bar.addItem(&window_menu);
+    NSApp(mtm).setMainMenu(Some(&bar));
+}
+
 pub fn setup_app_delegate() -> Retained<QuaoarAppDelegate> {
     let mtm = MainThreadMarker::new().expect("not on the main thread");
     let delegate = QuaoarAppDelegate::new(mtm);
