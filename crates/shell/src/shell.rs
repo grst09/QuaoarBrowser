@@ -441,7 +441,8 @@ pub fn shortcut(key_code: i32, primary: bool, shift: bool, alt: bool) -> bool {
     const VK_OEM_6: i32 = 0xDD; // ]
 
     let action = match (primary, shift, alt, key_code) {
-        (true, false, false, k) if k == 'T' as i32 || k == 'L' as i32 => "focus-command",
+        (true, false, false, k) if k == 'T' as i32 => "new-tab",
+        (true, false, false, k) if k == 'L' as i32 => "focus-command",
         (true, false, false, k) if k == 'W' as i32 => "close-tab",
         (true, false, false, k) if k == 'D' as i32 => "toggle-pin",
         (true, false, false, k) if k == 'S' as i32 => "toggle-sidebar",
@@ -816,10 +817,10 @@ impl Shell {
                     }
                     CommandKind::SwitchToSpace(id) => self.switch_space(id),
                     CommandKind::Action(a) => self.action(a),
-                    CommandKind::OpenUrl(url) => self.open_url(&url),
+                    CommandKind::OpenUrl(url) => self.go(&url),
                     CommandKind::Search(q) => {
                         let url = self.ws.search_url(&q);
-                        self.open_url(&url)
+                        self.go(&url)
                     }
                 }
             }
@@ -846,7 +847,19 @@ impl Shell {
     fn action(&mut self, name: &str) {
         let active = self.ws.active_tab;
         match name {
-            "focus-command" | "new-tab" => {
+            "new-tab" => {
+                // Reuse a blank tab that's already showing instead of piling
+                // up empty ones.
+                let blank = active
+                    .and_then(|id| self.ws.tab(id).ok())
+                    .is_some_and(|t| t.is_blank());
+                if !blank {
+                    let id = self.ws.open_tab("about:blank", now());
+                    self.show(id);
+                }
+                return self.action("focus-command");
+            }
+            "focus-command" => {
                 if !self.sidebar_visible {
                     self.toggle_sidebar();
                 }
@@ -990,6 +1003,33 @@ impl Shell {
         if was_showing {
             self.show_fallback();
         }
+    }
+
+    /// Loads a typed address or search: into the active tab if it's a blank
+    /// new tab, otherwise into a new tab.
+    fn go(&mut self, url: &str) {
+        let Some(id) = self
+            .ws
+            .active_tab
+            .filter(|&id| self.ws.tab(id).is_ok_and(|t| t.is_blank()))
+        else {
+            return self.open_url(url);
+        };
+        drop(self.ws.update_tab(id, url, ""));
+        let frame = self
+            .views
+            .get(&id)
+            .and_then(|v| v.browser())
+            .and_then(|b| b.main_frame());
+        match frame {
+            Some(frame) => frame.load_url(Some(&CefString::from(url))),
+            // Browser not created yet: recreate the view at the new address.
+            None => {
+                self.unload(id);
+                self.show(id);
+            }
+        }
+        self.focus_active();
     }
 
     fn open_url(&mut self, url: &str) {

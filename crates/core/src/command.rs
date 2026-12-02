@@ -105,12 +105,28 @@ impl Workspace {
     /// Ranked command-bar results for `query`, best first, at most `limit`.
     pub fn command_bar(&self, query: &str, limit: usize) -> Vec<CommandBarItem> {
         let q = query.trim();
+        // Nothing typed yet: no suggestions (tabs and spaces are already in
+        // the sidebar).
+        if q.is_empty() {
+            return Vec::new();
+        }
         let mut items = Vec::new();
 
-        let mut push = |title: String, subtitle: String, kind: CommandKind, bonus: i64| {
+        // `subtitle_matches`: whether typing the subtitle finds the item. True
+        // for tab URLs; false for labels like "Space" or "Action", which would
+        // otherwise match every space or action at once.
+        let mut push = |title: String,
+                        subtitle: String,
+                        kind: CommandKind,
+                        bonus: i64,
+                        subtitle_matches: bool| {
             let best = fuzzy_score(q, &title)
                 .into_iter()
-                .chain(fuzzy_score(q, &subtitle).map(|s| s - 3))
+                .chain(
+                    fuzzy_score(q, &subtitle)
+                        .filter(|_| subtitle_matches)
+                        .map(|s| s - 3),
+                )
                 .max();
             if let Some(score) = best {
                 items.push(CommandBarItem {
@@ -128,6 +144,7 @@ impl Workspace {
                 tab.url.clone(),
                 CommandKind::SwitchToTab(tab.id),
                 4,
+                true,
             );
         }
         for space in &self.spaces {
@@ -136,10 +153,17 @@ impl Workspace {
                 "Space".into(),
                 CommandKind::SwitchToSpace(space.id),
                 2,
+                false,
             );
         }
         for &(id, label) in ACTIONS {
-            push(label.into(), "Action".into(), CommandKind::Action(id), 1);
+            push(
+                label.into(),
+                "Action".into(),
+                CommandKind::Action(id),
+                1,
+                false,
+            );
         }
         if !q.is_empty() {
             for (i, a) in self.archive.iter().enumerate() {
@@ -153,6 +177,7 @@ impl Workspace {
                     format!("Archived · {}", a.url),
                     CommandKind::RestoreArchived(i),
                     0,
+                    true,
                 );
             }
         }
@@ -255,6 +280,30 @@ mod tests {
             ws.command_bar("", 50)
                 .iter()
                 .all(|i| !matches!(i.kind, CommandKind::Search(_) | CommandKind::OpenUrl(_)))
+        );
+    }
+
+    #[test]
+    fn empty_query_suggests_nothing_and_labels_do_not_match() {
+        let mut ws = Workspace::new();
+        ws.add_space("Work", "💼", "#0090ff");
+        ws.open_tab("https://a.example", 0);
+        assert!(ws.command_bar("", 50).is_empty());
+        assert!(ws.command_bar("   ", 50).is_empty());
+        // "space" matches no space by its "Space" label, only by name.
+        let r = ws.command_bar("space", 50);
+        assert!(
+            r.iter()
+                .all(|i| !matches!(i.kind, CommandKind::SwitchToSpace(_))),
+            "{r:?}"
+        );
+        let r = ws.command_bar("work", 50);
+        assert!(matches!(r[0].kind, CommandKind::SwitchToSpace(_)));
+        // "action" doesn't list every action either.
+        assert!(
+            ws.command_bar("action", 50)
+                .iter()
+                .all(|i| !matches!(i.kind, CommandKind::Action(_)))
         );
     }
 

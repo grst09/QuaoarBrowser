@@ -138,13 +138,16 @@ pub fn setup_main_menu() {
     };
 
     let hide_others = item("Hide Others", Some(sel!(hideOtherApplications:)), "h");
-    hide_others.setKeyEquivalentModifierMask(
-        NSEventModifierFlags::Option | NSEventModifierFlags::Command,
-    );
+    hide_others
+        .setKeyEquivalentModifierMask(NSEventModifierFlags::Option | NSEventModifierFlags::Command);
     let app_menu = submenu(
         "Quaoar",
         vec![
-            item("About Quaoar", Some(sel!(orderFrontStandardAboutPanel:)), ""),
+            item(
+                "About Quaoar",
+                Some(sel!(orderFrontStandardAboutPanel:)),
+                "",
+            ),
             NSMenuItem::separatorItem(mtm),
             item("Hide Quaoar", Some(sel!(hide:)), "h"),
             hide_others,

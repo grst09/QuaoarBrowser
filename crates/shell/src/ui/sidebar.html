@@ -397,7 +397,7 @@
   // ---- static buttons
   document.querySelectorAll("[data-action]").forEach((b) =>
     b.addEventListener("click", () => send({ cmd: "action", name: b.dataset.action })));
-  $("new-tab").onclick = () => q.focus();
+  $("new-tab").onclick = () => send({ cmd: "action", name: "new-tab" });
   $("new-space").onclick = () => send({ cmd: "new_space" });
   $("new-folder").onclick = () => send({ cmd: "new_folder" });
   $("archived").onclick = () => openArchive();

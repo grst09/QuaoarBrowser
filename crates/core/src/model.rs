@@ -26,12 +26,21 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// The page title, or the URL while there is none. A blank tab is
+    /// "New Tab".
     pub fn display_title(&self) -> &str {
-        if self.title.is_empty() {
+        if self.is_blank() && (self.title.is_empty() || self.title == self.url) {
+            "New Tab"
+        } else if self.title.is_empty() {
             &self.url
         } else {
             &self.title
         }
+    }
+
+    /// A tab that hasn't been pointed anywhere yet.
+    pub fn is_blank(&self) -> bool {
+        self.url.is_empty() || self.url == "about:blank"
     }
 }
 

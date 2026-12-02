@@ -50,7 +50,8 @@ What works today:
 
 | Keys | Action |
 |------|--------|
-| `Ctrl+T` / `Ctrl+L` | Command bar |
+| `Ctrl+T` | New tab (type an address or search right away) |
+| `Ctrl+L` | Command bar |
 | `Ctrl+W` | Close tab (unload if pinned) |
 | `Ctrl+D` | Pin / unpin tab |
 | `Ctrl+S` | Show / hide sidebar |
